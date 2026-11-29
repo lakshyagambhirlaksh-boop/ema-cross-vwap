@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from delta_client import tradeable_product
-from delta_strategy import RESOLUTIONS, entry_setup, fetch_candles, rsi_exit
+from delta_strategy import RESOLUTIONS, bollinger_long_signal, fetch_candles, rsi_exit
 
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,9 @@ class LiveStrategy:
         self.settings = json.loads(self.run_config.read_text()) if self.run_config.exists() else {}
         self.enabled = bool(self.settings)
         self.last_candle = {}
+        self.long_setups = {}
         self.errors = {}
+        self.close_requests = {}
         self.trades = json.loads(journal.read_text()) if journal.exists() else {}
         self.started_at = time.time() if self.enabled else 0
 
@@ -84,6 +86,8 @@ class LiveStrategy:
                 raise ValueError("Stop new entries before changing strategy settings.")
             write_state(self.run_config, products)
             self.settings = products
+            self.last_candle.clear()
+            self.long_setups.clear()
             self.started_at = time.time()
             self.enabled = True
         self.wake.set()
@@ -93,6 +97,37 @@ class LiveStrategy:
             self.enabled = False
             write_state(self.run_config, {})
         self.wake.set()
+
+    def request_close(self, symbol, product_id, size, entry_price):
+        with self.lock:
+            if symbol in self.close_requests:
+                return
+            self.close_requests[symbol] = (product_id, size, entry_price)
+        self.wake.set()
+
+    def close_requested_position(self, symbol, trade, request):
+        product_id, expected_size, expected_entry = request
+        if not trade and int(self.public("/v2/products/" + symbol)["id"]) != product_id:
+            raise ValueError("Contract changed before the close request. Refresh and try again.")
+        position = self.position(product_id)
+        size = int(position["size"])
+        if not size:
+            return
+        if size != expected_size or Decimal(str(position["entry_price"])) != expected_entry:
+            raise ValueError("Position changed before the close request. Refresh and try again.")
+        if trade:
+            if (trade["id"] != product_id or (size > 0) != (trade["side"] == "buy")
+                    or abs(size) > trade["lots"]):
+                raise ValueError("Position differs from the strategy journal. Check Delta.")
+            if "maker" in trade:
+                raise ValueError("The entry order is still being reconciled. Try again shortly.")
+            if trade.get("limit_exit"):
+                self.manage_limit_exit(symbol, trade, size)
+                return
+        else:
+            trade = {"id": product_id, "side": "buy" if size > 0 else "sell",
+                     "lots": abs(size)}
+        self.start_limit_exit(symbol, {**trade, "filled": True}, size, "ema-manual-close-")
 
     def update_lots(self, lots):
         with self.lock:
@@ -184,6 +219,8 @@ class LiveStrategy:
 
     def maker_price_is_safe(self, trade, price):
         stop = Decimal(trade["stop"])
+        if trade.get("entry_target"):
+            return stop < price < Decimal(trade["entry_target"])
         return price > stop if trade["side"] == "buy" else price < stop
 
     def finish_maker(self, symbol, trade, filled, fallback):
@@ -197,7 +234,8 @@ class LiveStrategy:
         if fallback:
             price = self.maker_quote(symbol, trade["side"])
             if self.maker_price_is_safe(trade, price) and not int(self.position(trade["id"])["size"]):
-                final["client_id"] = strategy_order_id("ema-entry-")
+                prefix = "bb-entry-" if trade.get("entry_target") else "ema-entry-"
+                final["client_id"] = strategy_order_id(prefix)
                 with self.lock:
                     if self.maker_running(trade):
                         self.save_trade(symbol, final)
@@ -294,7 +332,8 @@ class LiveStrategy:
             with self.lock:
                 if not self.maker_running(trade) or time.time() >= maker["deadline"]:
                     return
-            trade = {**trade, "client_id": strategy_order_id("ema-entry-")}
+            prefix = "bb-entry-" if trade.get("entry_target") else "ema-entry-"
+            trade = {**trade, "client_id": strategy_order_id(prefix)}
             trade = self.save_maker(symbol, trade, rejected=False, replacements=replacements + 1,
                                     deadline=time.time() + MAKER_DEADLINE, checks=0,
                                     cancel_requested=False, no_fallback=True)
@@ -311,7 +350,9 @@ class LiveStrategy:
         risk = direction * (entry - stop)
         target = ((entry + direction * Decimal("1.5") * risk) / tick).quantize(
             Decimal("1"), rounding=ROUND_HALF_UP) * tick
-        if risk <= 0 or target <= 0:
+        if trade.get("entry_target"):
+            target = Decimal(trade["entry_target"])
+        if risk <= 0 or direction * (target - entry) <= 0 or target <= 0:
             raise ValueError("Fill was outside the valid stop range.")
         with self.lock:
             self.save_trade(symbol, {**trade, "protected": True, "software_target": format(target, "f")})
@@ -429,42 +470,43 @@ class LiveStrategy:
                 self.last_candle[symbol] = (now // seconds - 1) * seconds
             self.start_limit_exit(symbol, trade, size, reason)
             return
-        with self.lock:
-            settings = self.settings.get(symbol) if self.enabled else None
-            started = self.started_at
-        if settings and settings["timeframe"] == trade["timeframe"]:
-            closed = [candle for candle in traded if candle.time + seconds <= now]
-            if not closed or closed[-1].time != (now // seconds - 1) * seconds:
-                return
-            if closed[-1].time + seconds <= max(started, trade["opened_at"]):
-                return
-            signal = entry_setup(closed, seconds, require_atr_gap=False)
-            if signal and signal[0] != trade["side"]:
-                self.start_limit_exit(symbol, trade, size, "ema-reverse-")
 
     def scan(self, symbol, settings, now):
         seconds, _ = RESOLUTIONS[settings["timeframe"]]
         expected = (now // seconds - 1) * seconds
         with self.lock:
             started_at = self.started_at
-            if self.last_candle.get(symbol) == expected or expected + seconds <= started_at:
+            needs_candles = self.last_candle.get(symbol) != expected
+        if expected + seconds <= started_at:
+            return
+        if needs_candles:
+            traded = fetch_candles(self.public, symbol, settings["timeframe"], now)
+            closed = [candle for candle in traded if candle.time + seconds <= now]
+            if len(closed) < 60 or closed[-1].time != expected:
                 return
-        traded = fetch_candles(self.public, symbol, settings["timeframe"], now)
-        closed = [candle for candle in traded if candle.time + seconds <= now]
-        if not closed or closed[-1].time != expected:
-            return
-        signal = entry_setup(closed, seconds)
+            signal = bollinger_long_signal(closed)
+            target = max(candle.high for candle in closed[-60:])
+            with self.lock:
+                if not self.enabled or self.started_at != started_at:
+                    return
+                self.last_candle[symbol] = expected
+                previous = self.long_setups.get(symbol)
+                if signal or previous:
+                    self.long_setups[symbol] = (signal or previous[0], target)
         with self.lock:
-            self.last_candle[symbol] = expected
-        if not signal or int(self.position(settings["id"])["size"]):
+            setup = self.long_setups.get(symbol)
+        if not setup:
             return
-        side, stop = signal
-        last = traded[-1].close
-        if (last <= stop if side == "buy" else last >= stop):
+        signal, target = setup
+        last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
+        if not Decimal(str(signal.high)) < last < Decimal(str(target)):
             return
-        price = self.maker_quote(symbol, side)
+        if int(self.position(settings["id"])["size"]):
+            return
+        price = self.maker_quote(symbol, "buy")
         maker_start = time.time()
-        trade = {**settings, "side": side, "stop": str(stop), "client_id": strategy_order_id("ema-entry-"),
+        trade = {**settings, "side": "buy", "stop": str(signal.low), "entry_target": str(target),
+                 "client_id": strategy_order_id("bb-entry-"),
                  "opened_at": now, "maker": {"deadline": maker_start + MAKER_DEADLINE,
                     "next_check": maker_start + MAKER_INTERVAL, "checks": 0, "run_started": started_at}}
         if not self.maker_price_is_safe(trade, price):
@@ -474,11 +516,14 @@ class LiveStrategy:
                 return
             trade["lots"] = self.settings[symbol]["lots"]
             self.save_trade(symbol, trade)
+            self.long_setups.pop(symbol, None)
         self.submit_maker(symbol, trade, price)
 
-    def process(self, symbol, settings, trade, now):
+    def process(self, symbol, settings, trade, now, close_request=None):
         try:
-            if trade:
+            if close_request:
+                self.close_requested_position(symbol, trade, close_request)
+            elif trade:
                 self.manage(symbol, trade, now)
             elif settings:
                 self.scan(symbol, settings, now)
@@ -500,8 +545,10 @@ class LiveStrategy:
                 with self.lock:
                     settings = dict(self.settings) if self.enabled else {}
                     trades = dict(self.trades)
-                jobs = [pool.submit(self.process, symbol, settings.get(symbol), trades.get(symbol), now)
-                        for symbol in settings.keys() | trades.keys()]
+                    requests, self.close_requests = self.close_requests, {}
+                jobs = [pool.submit(self.process, symbol, settings.get(symbol), trades.get(symbol), now,
+                                    requests.get(symbol))
+                        for symbol in settings.keys() | trades.keys() | requests.keys()]
                 for job in jobs:
                     job.result()
                 self.wake.wait(max(0, 1 - (time.monotonic() - started)))

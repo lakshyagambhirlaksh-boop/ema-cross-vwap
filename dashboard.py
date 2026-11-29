@@ -18,7 +18,7 @@ from urllib.error import URLError
 from uuid import uuid4
 
 from delta_strategy import (
-    RESOLUTIONS, SIGNAL_EMA_LENGTH, candle_history_start, ema, entry_setup, fetch_candles, session_vwap,
+    RESOLUTIONS, bollinger_bands, bollinger_long_signal, candle_history_start, fetch_candles, rsi,
 )
 from delta_client import (
     CONTRACTS, DELTA_OPENER, dated_futures, delta_request,
@@ -72,11 +72,12 @@ def sample_indicators(timeframe):
                     candles = [merged[key] for key in sorted(merged)]
                     if candles:
                         INDICATOR_HISTORY[history_key] = candles
+                        upper, lower = bollinger_bands(candles)
                         return {"contract": symbol, "candle_time": candles[-1].time,
-                                "ema5": ema(candles, SIGNAL_EMA_LENGTH)[-1], "vwap": session_vwap(candles)[-1]}
+                                "rsi": rsi(candles), "upper_band": upper, "lower_band": lower}
             except (OSError, ValueError, KeyError, TypeError):
                 pass
-            return {"contract": symbol, "candle_time": None, "ema5": None, "vwap": None}
+            return {"contract": symbol, "candle_time": None, "rsi": None, "upper_band": None, "lower_band": None}
 
         sampled_at = time.monotonic()
         with ThreadPoolExecutor(max_workers=len(CONTRACTS)) as pool:
@@ -104,7 +105,7 @@ def order_payload(data):
 class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path not in ("/api/orders", "/api/strategy/start", "/api/strategy/stop",
-                             "/api/strategy/lots"):
+                             "/api/strategy/lots", "/api/positions/close"):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         origin = f"http://127.0.0.1:{self.server.server_port}"
@@ -132,6 +133,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/strategy/start":
             self.start_strategy(data)
+            return
+        if self.path == "/api/positions/close":
+            self.request_position_close(data)
             return
         if self.path == "/api/strategy/lots":
             lots = data.get("lots") if isinstance(data, dict) else None
@@ -167,6 +171,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         accepted = result.get("result") or {}
         self.send_json(200, {"id": accepted.get("id"), "state": accepted.get("state")})
+
+    def request_position_close(self, data):
+        try:
+            symbol, product_id, size, price = (data[key] for key in ("contract", "product_id", "size", "entry"))
+            entry = Decimal(str(price))
+            if (not valid_contract_symbol(symbol) or type(product_id) is not int or product_id <= 0
+                    or type(size) is not int or not 0 < abs(size) <= 2_147_483_647
+                    or not entry.is_finite() or entry <= 0):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            self.send_json(400, {"message": "Invalid position. Refresh and try again."})
+            return
+        STRATEGY.request_close(symbol, product_id, size, entry)
+        self.send_json(202, {"message": "Close requested. The position stays open until the limit fills."})
 
     def start_strategy(self, data):
         if not isinstance(data, dict):
@@ -258,15 +276,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not closed:
                     raise ValueError("No closed candles.")
                 candle = closed[-1]
+                signal = bollinger_long_signal(closed)
+                upper, lower = bollinger_bands(closed)
                 positions = delta_request("GET", "/v2/positions/margined")
             except (OSError, ValueError, KeyError):
                 self.send_json(502, {"message": "Unable to read Delta strategy data."})
                 return
             self.send_json(200, {
                 "contract": symbol, "timeframe": timeframe, "candle_time": candle.time,
-                "ema5": ema(closed, SIGNAL_EMA_LENGTH)[-1], "vwap": session_vwap(closed)[-1],
+                "rsi": rsi(closed), "upper_band": upper, "lower_band": lower,
                 "mark_candle_available": any(item.time == candle.time for item in mark),
-                "entry_setup": entry_setup(closed, seconds),
+                "entry_setup": {"side": "buy", "signal_high": signal.high,
+                                "stop_loss": signal.low} if signal else None,
                 "positions_readable": positions.get("success") is True,
             })
             return
@@ -349,6 +370,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 targets = protective_prices.get((*key, "take_profit_order"), []) if protective_prices is not None else []
                 rows.append({
                     "contract": symbol,
+                    "product_id": int(position["product_id"]),
                     "side": "Long" if size > 0 else "Short",
                     "lots": abs(size),
                     "entry": position.get("entry_price"),

@@ -42,8 +42,10 @@ def tradeable_product(public, symbol):
 ORDER_REASONS = {
     "ema-sl-": "Stop-loss",
     "ema-tp-": "Take-profit",
+    "ema-manual-close-": "Dashboard close request",
     "ema-save-": "Stop and target could not be saved",
     "ema-entry-": "Confirmed EMA / VWAP entry",
+    "bb-entry-": "Bollinger Bands / RSI long entry",
     "ema-rsi-": "RSI exit",
     "ema-five-": "EMA 5 missed on traded and mark candles",
     "ema-reverse-": "Confirmed opposite setup",
@@ -154,7 +156,7 @@ def strategy_activity(orders):
     prefixes = tuple(ORDER_REASONS)
     entries = [
         order for order in orders
-        if (order.get("client_order_id") or "").startswith("ema-entry-") and filled_lots(order)
+        if (order.get("client_order_id") or "").startswith(("ema-entry-", "bb-entry-")) and filled_lots(order)
     ]
     brackets = [
         order for order in orders
@@ -175,7 +177,7 @@ def strategy_activity(orders):
     for order in orders:
         tagged = (order.get("client_order_id") or "").startswith(prefixes)
         if filled_lots(order) and (tagged or order.get("id") in verified_brackets):
-            opening = (order.get("client_order_id") or "").startswith("ema-entry-")
+            opening = (order.get("client_order_id") or "").startswith(("ema-entry-", "bb-entry-"))
             pnl = "0" if opening else (order.get("meta_data") or {}).get("pnl")
             asset = ((order.get("product") or {}).get("settling_asset") or {}).get("symbol")
             rows.append({**activity_row(order), "strategy_verified": True,
