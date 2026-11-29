@@ -74,7 +74,9 @@
     button { cursor: pointer; }
     button:disabled { opacity: .5; cursor: default; }
     button[type="submit"], #start { background: #155a56; }
-    #quantity { width: 7rem; }
+    #quantity { width: 7rem; appearance: textfield; }
+    #quantity::-webkit-inner-spin-button,
+    #quantity::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
     .lot-controls { display: grid; gap: .5rem; justify-items: start; }
     fieldset { flex-basis: 100%; min-width: 0; border: 1px solid #506a83; border-radius: .4rem; }
     .contracts { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .45rem; }
