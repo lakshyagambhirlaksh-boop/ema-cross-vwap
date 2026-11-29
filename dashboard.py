@@ -7,7 +7,7 @@ import runpy
 import socket
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal, InvalidOperation
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -49,7 +49,12 @@ def indicator_snapshot(timeframe):
                 not cached or time.monotonic() - cached[0] >= 1):
             INDICATOR_PENDING.add(timeframe)
             Thread(target=sample_indicators, args=(timeframe,), daemon=True).start()
-        return cached[1] if cached else {"timeframe": timeframe, "rows": [], "loading": True}
+        rows = cached[1] if cached else {}
+        return {"timeframe": timeframe,
+                "rows": [rows.get(symbol, {"contract": symbol}) for symbol in sorted(CONTRACTS)],
+                "loading": not cached or timeframe in INDICATOR_PENDING,
+                "unavailable": sum(row.get("stale", False) or row.get("candle_time") is None
+                                   for row in rows.values())}
 
 
 def sample_indicators(timeframe):
@@ -77,14 +82,20 @@ def sample_indicators(timeframe):
                                 "rsi": rsi(candles), "upper_band": upper, "lower_band": lower}
             except (OSError, ValueError, KeyError, TypeError):
                 pass
-            return {"contract": symbol, "candle_time": None, "rsi": None, "upper_band": None, "lower_band": None}
+            return None
 
         sampled_at = time.monotonic()
-        with ThreadPoolExecutor(max_workers=len(CONTRACTS)) as pool:
-            rows = list(pool.map(read_contract, sorted(CONTRACTS)))
-        snapshot = {"timeframe": timeframe, "rows": rows}
         with INDICATOR_LOCK:
-            INDICATOR_CACHE[timeframe] = (sampled_at, snapshot)
+            previous = INDICATOR_CACHE.get(timeframe, (0, {}))[1]
+            rows = dict(previous)
+            INDICATOR_CACHE[timeframe] = (sampled_at, rows)
+        with ThreadPoolExecutor(max_workers=len(CONTRACTS)) as pool:
+            requests = {pool.submit(read_contract, symbol): symbol for symbol in CONTRACTS}
+            for request in as_completed(requests):
+                symbol = requests[request]
+                row = request.result()
+                with INDICATOR_LOCK:
+                    rows[symbol] = row or {**previous.get(symbol, {"contract": symbol}), "stale": True}
     finally:
         with INDICATOR_LOCK:
             INDICATOR_PENDING.discard(timeframe)

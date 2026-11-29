@@ -556,11 +556,7 @@
         const response = await fetch("/api/indicators?" + search, { cache: "no-store" });
         if (!response.ok) throw new Error();
         const data = await response.json();
-        if (data.loading) {
-          indicatorsStatus.textContent = "Loading indicator values…";
-          return;
-        }
-        const signature = JSON.stringify(data);
+        const signature = JSON.stringify(data.rows);
         if (signature !== lastIndicators) {
           const groups = indicatorTables.map(() => document.createDocumentFragment());
           const midpoint = Math.ceil(data.rows.length / 2);
@@ -584,7 +580,13 @@
           indicatorTables.forEach((table, index) => table.replaceChildren(groups[index]));
           lastIndicators = signature;
         }
-        indicatorsStatus.textContent = data.timeframe + " · Latest available Delta candle";
+        const loaded = data.rows.filter(row => row.candle_time != null).length;
+        indicatorsStatus.textContent = data.timeframe + (loaded < data.rows.length && data.loading
+          ? " · Loaded " + loaded + " of " + data.rows.length + " contracts"
+          : " · Latest available Delta candle");
+        if (data.unavailable) {
+          indicatorsStatus.textContent += " · " + data.unavailable + " delayed or unavailable";
+        }
       } catch {
         indicatorsStatus.textContent = "Could not refresh indicator values.";
       } finally {
