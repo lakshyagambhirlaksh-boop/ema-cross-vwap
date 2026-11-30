@@ -20,6 +20,7 @@ MAKER_DEADLINE = 19
 MAX_ORDER_REPLACEMENTS = 5
 TARGET_ORDER_DELAY = 10
 TARGET_LOOKBACK = 55
+LONG_BREAKOUT_CANDLES = 5
 
 
 class DeltaOrderError(ValueError):
@@ -575,6 +576,11 @@ class LiveStrategy:
         if not setup:
             return
         signal, target = setup
+        expires = signal.time + (1 + LONG_BREAKOUT_CANDLES) * seconds
+        if now >= expires:
+            with self.lock:
+                self.long_setups.pop(symbol, None)
+            return
         last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
         if not Decimal(str(signal.high)) < last < Decimal(str(target)):
             return
@@ -589,7 +595,7 @@ class LiveStrategy:
         if not self.maker_price_is_safe(trade, price):
             return
         with self.lock:
-            if not self.enabled or self.started_at != started_at:
+            if not self.enabled or self.started_at != started_at or time.time() >= expires:
                 return
             trade["lots"] = self.settings[symbol]["lots"]
             self.save_trade(symbol, trade)
