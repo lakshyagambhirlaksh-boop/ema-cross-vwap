@@ -387,21 +387,38 @@ class LiveStrategy:
                 return
             size = remaining
             trade = self.save_limit_exit(symbol, trade, client_id=None, attempts=attempts,
-                                         deadline=time.time() + 20)
+                                         deadline=time.time() + 20, retry_edit=False, edit_retries=0)
             order = None
         if not order and attempts >= 1 + MAX_ORDER_REPLACEMENTS:
             raise ValueError("Exit retry limit reached. Position is still open. Check Delta.")
-        if order and time.time() >= state["deadline"]:
+        retry_edit = state.get("retry_edit", False)
+        if order and time.time() >= state["deadline"] and not retry_edit:
             self.save_limit_exit(symbol, trade, next_check=time.time() + MAKER_INTERVAL)
             return
         price = self.maker_quote(symbol, side)
         trade = self.save_limit_exit(symbol, trade, next_check=time.time() + MAKER_INTERVAL)
         if order:
-            if time.time() < state["deadline"] and price != Decimal(str(order["limit_price"])):
+            if price == Decimal(str(order["limit_price"])):
+                if retry_edit:
+                    self.save_limit_exit(symbol, trade, retry_edit=False)
+                return
+            if not retry_edit and time.time() >= state["deadline"]:
+                return
+            retries = state.get("edit_retries", 0) + int(retry_edit)
+            if retry_edit:
+                trade = self.save_limit_exit(symbol, trade, edit_retries=retries,
+                                             retry_edit=retries < MAX_ORDER_REPLACEMENTS)
+            try:
                 self.call("PUT", "/v2/orders", {
                     "id": order["id"], "product_id": trade["id"],
                     "limit_price": format(price, "f"), "post_only": True,
                 })
+            except DeltaOrderError as error:
+                if error.code == "immediate_execution_post_only" and retries < MAX_ORDER_REPLACEMENTS:
+                    self.save_limit_exit(symbol, trade, retry_edit=True, edit_retries=retries)
+                raise
+            if retry_edit:
+                self.save_limit_exit(symbol, trade, retry_edit=False)
         else:
             client_id = strategy_order_id(state["reason"])
             trade = self.save_limit_exit(symbol, trade, client_id=client_id, attempts=attempts + 1)
