@@ -14,7 +14,7 @@ var float signalLow = na
 if strategy.position_size > 0
     signalHigh := na
     signalLow := na
-    if momentum > 70
+    if momentum > 72
         strategy.close("Long", comment = "RSI exit", immediately = true)
 else if barstate.isconfirmed
     if close < lower and momentum < 32
