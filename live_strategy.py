@@ -125,6 +125,10 @@ class LiveStrategy:
             if "maker" in trade:
                 raise ValueError("The entry order is still being reconciled. Try again shortly.")
             if trade.get("limit_exit"):
+                now = time.time()
+                trade = self.save_limit_exit(symbol, trade, deadline=now + 20, next_check=now,
+                                             attempts=int(bool(trade["limit_exit"].get("client_id"))),
+                                             retry_edit=False, edit_retries=0)
                 self.manage_limit_exit(symbol, trade, size)
                 return
         else:
@@ -490,7 +494,9 @@ class LiveStrategy:
                 })
             except DeltaOrderError as error:
                 if not error.outcome_unknown:
-                    self.save_limit_exit(symbol, trade, client_id=None)
+                    # Delta rejects expired signatures before accepting an order.
+                    self.save_limit_exit(symbol, trade, client_id=None,
+                                         attempts=attempts if error.code == "expired_signature" else attempts + 1)
                 raise
 
     def manage(self, symbol, trade, now):
@@ -629,9 +635,10 @@ class LiveStrategy:
                     settings = dict(self.settings) if self.enabled else {}
                     trades = dict(self.trades)
                     requests, self.close_requests = self.close_requests, {}
+                scan_symbols = (settings.keys() | trades.keys()) - requests.keys()
                 jobs = [pool.submit(self.process, symbol, settings.get(symbol), trades.get(symbol), now,
                                     requests.get(symbol))
-                        for symbol in settings.keys() | trades.keys() | requests.keys()]
+                        for symbol in (*requests, *scan_symbols)]
                 for job in jobs:
                     job.result()
                 self.wake.wait(max(0, 1 - (time.monotonic() - started)))
