@@ -7,7 +7,8 @@ if syminfo.prefix != "DELTAIN" or not chart.is_standard
 
 [basis, upper, lower] = ta.bb(close, 20, 2.0)
 float momentum = ta.rsi(close, 14)
-float target = ta.highest(high, 60)
+int targetLookback = 55
+float target = ta.highest(high, targetLookback)
 var float signalHigh = na
 var float signalLow = na
 
@@ -20,7 +21,7 @@ else if barstate.isconfirmed
     if close < lower and momentum < 32
         signalHigh := high
         signalLow := low
-    if not na(signalHigh) and bar_index >= 59 and target > signalHigh + syminfo.mintick
+    if not na(signalHigh) and bar_index >= targetLookback - 1 and target > signalHigh + syminfo.mintick
         strategy.entry("Long", strategy.long, stop = signalHigh + syminfo.mintick)
         strategy.exit("Long SL/TP", from_entry = "Long", stop = signalLow, limit = target)
     else

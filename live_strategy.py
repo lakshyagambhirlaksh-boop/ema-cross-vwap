@@ -19,6 +19,7 @@ MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
 MAX_ORDER_REPLACEMENTS = 5
 TARGET_ORDER_DELAY = 10
+TARGET_LOOKBACK = 55
 
 
 class DeltaOrderError(ValueError):
@@ -558,10 +559,10 @@ class LiveStrategy:
         if needs_candles:
             traded = fetch_candles(self.public, symbol, settings["timeframe"], now)
             closed = [candle for candle in traded if candle.time + seconds <= now]
-            if len(closed) < 60 or closed[-1].time != expected:
+            if len(closed) < TARGET_LOOKBACK or closed[-1].time != expected:
                 return
             signal = bollinger_long_signal(closed)
-            target = max(candle.high for candle in closed[-60:])
+            target = max(candle.high for candle in closed[-TARGET_LOOKBACK:])
             with self.lock:
                 if not self.enabled or self.started_at != started_at:
                     return
