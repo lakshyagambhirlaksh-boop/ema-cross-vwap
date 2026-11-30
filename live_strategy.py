@@ -18,6 +18,7 @@ MAKER_INTERVAL = 2
 MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
 MAX_ORDER_REPLACEMENTS = 5
+TARGET_TOLERANCE = Decimal("0.0001")
 
 
 class DeltaOrderError(ValueError):
@@ -474,7 +475,8 @@ class LiveStrategy:
             last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
             stop, target = Decimal(trade["stop"]), Decimal(trade["software_target"])
             stop_hit = last <= stop if size > 0 else last >= stop
-            target_hit = last >= target if size > 0 else last <= target
+            tolerance = target * TARGET_TOLERANCE
+            target_hit = last >= target - tolerance if size > 0 else last <= target + tolerance
             if stop_hit or target_hit:
                 reason = "ema-sl-" if stop_hit else "ema-tp-"
                 self.start_limit_exit(symbol, trade, size, reason)

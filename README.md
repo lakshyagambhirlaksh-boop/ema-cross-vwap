@@ -19,6 +19,7 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 - The bot checks the last traded price for a break above the signal high. The setup can carry into later candles, and a newer qualifying signal replaces it.
 - Entries start with a post-only limit order at the best bid or ask. The bot checks every two seconds and reprices up to nine times. After about 19 seconds it may use a market order if the maker order has no fills and cancellation is confirmed. If a maker order partially fills, the bot cancels the rest and protects the filled lots. Exchange latency can extend the wait.
 - The stop is the signal candle low. The target is the highest high of the last 60 completed candles at the entry trigger.
+- The Python bot can trigger a maker exit when the last traded price is within 0.01% of the target or has passed it.
 - Running-candle RSI triggers a long exit at 72 or higher. The RSI threshold for tracked short positions remains 20 or lower.
 - For new positions, the bot stores the stop and target locally and monitors Delta's last traded price. Bot-triggered exits use reduce-only post-only limit orders. The bot checks and reprices the order every two seconds for up to 20 seconds, then leaves the limit resting and continues checking it. The position stays open until the exit fills. This requires the bot and its Delta connection to stay online.
 
