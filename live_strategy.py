@@ -18,7 +18,7 @@ MAKER_INTERVAL = 2
 MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
 MAX_ORDER_REPLACEMENTS = 5
-TARGET_TOLERANCE = Decimal("0.0001")
+TARGET_ORDER_DELAY = 10
 
 
 class DeltaOrderError(ValueError):
@@ -356,7 +356,55 @@ class LiveStrategy:
         if risk <= 0 or direction * (target - entry) <= 0 or target <= 0:
             raise ValueError("Fill was outside the valid stop range.")
         with self.lock:
-            self.save_trade(symbol, {**trade, "protected": True, "software_target": format(target, "f")})
+            self.save_trade(symbol, {**trade, "protected": True, "software_target": format(target, "f"),
+                                     "target_due": time.time() + TARGET_ORDER_DELAY})
+
+    def save_target_order(self, symbol, trade, client_id, next_check):
+        updated = {**trade, "target_client_id": client_id, "target_check": next_check}
+        with self.lock:
+            self.save_trade(symbol, updated)
+        return updated
+
+    def maintain_target_order(self, symbol, trade, size):
+        now = time.time()
+        if now < max(trade.get("target_due", trade.get("opened_at", now) + TARGET_ORDER_DELAY),
+                     trade.get("target_check", 0)):
+            return
+        client_id = trade.get("target_client_id")
+        if client_id:
+            order = self.find_order(trade["id"], client_id)
+            if order and order["state"] not in ("closed", "cancelled", "rejected"):
+                self.save_target_order(symbol, trade, client_id, time.time() + MAKER_INTERVAL)
+                return
+            remaining = int(self.position(trade["id"])["size"])
+            if not remaining or (remaining > 0) != (size > 0) or abs(remaining) > trade["lots"]:
+                return
+            size = remaining
+            trade = self.save_target_order(symbol, trade, None, now)
+        side = "sell" if size > 0 else "buy"
+        target = Decimal(trade["software_target"])
+        client_id = strategy_order_id("ema-tp-")
+        trade = self.save_target_order(symbol, trade, client_id, time.time() + MAKER_INTERVAL)
+        try:
+            self.call("POST", "/v2/orders", {
+                "product_symbol": symbol, "side": side, "size": abs(size), "order_type": "limit_order",
+                "limit_price": format(target, "f"), "time_in_force": "gtc", "post_only": True,
+                "reduce_only": True, "client_order_id": client_id,
+            })
+        except DeltaOrderError as error:
+            if not error.outcome_unknown:
+                self.save_target_order(symbol, trade, None, time.time() + MAKER_INTERVAL)
+            raise
+
+    def cancel_target_order(self, trade):
+        client_id = trade.get("target_client_id")
+        if not client_id:
+            return True
+        order = self.find_order(trade["id"], client_id)
+        if not order or order["state"] in ("closed", "cancelled", "rejected"):
+            return True
+        cancelled = self.call("DELETE", "/v2/orders", {"id": order["id"], "product_id": trade["id"]})
+        return bool(cancelled and cancelled.get("state") in ("closed", "cancelled"))
 
     def save_limit_exit(self, symbol, trade, **changes):
         updated = {**trade, "limit_exit": {**trade["limit_exit"], **changes}}
@@ -374,6 +422,14 @@ class LiveStrategy:
         self.manage_limit_exit(symbol, trade, size)
 
     def manage_limit_exit(self, symbol, trade, size):
+        if trade.get("target_client_id"):
+            if not self.cancel_target_order(trade):
+                return
+            trade = self.save_target_order(symbol, trade, None, 0)
+            remaining = int(self.position(trade["id"])["size"])
+            if not remaining or (remaining > 0) != (size > 0) or abs(remaining) > trade["lots"]:
+                return
+            size = remaining
         state = trade["limit_exit"]
         now = time.time()
         if now < state["next_check"]:
@@ -442,6 +498,8 @@ class LiveStrategy:
         position = self.position(trade["id"])
         size = int(position["size"])
         if not size:
+            if not self.cancel_target_order(trade):
+                return
             if not trade.get("filled"):
                 # An ambiguous entry is resolved by its exchange client ID before clearing it.
                 order = self.find_order(trade["id"], trade["client_id"])
@@ -473,13 +531,10 @@ class LiveStrategy:
             return
         if trade.get("software_target"):
             last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
-            stop, target = Decimal(trade["stop"]), Decimal(trade["software_target"])
+            stop = Decimal(trade["stop"])
             stop_hit = last <= stop if size > 0 else last >= stop
-            tolerance = target * TARGET_TOLERANCE
-            target_hit = last >= target - tolerance if size > 0 else last <= target + tolerance
-            if stop_hit or target_hit:
-                reason = "ema-sl-" if stop_hit else "ema-tp-"
-                self.start_limit_exit(symbol, trade, size, reason)
+            if stop_hit:
+                self.start_limit_exit(symbol, trade, size, "ema-sl-")
                 return
         seconds, _ = RESOLUTIONS[trade["timeframe"]]
         traded = fetch_candles(self.public, symbol, trade["timeframe"], now)
@@ -489,6 +544,8 @@ class LiveStrategy:
                 self.last_candle[symbol] = (now // seconds - 1) * seconds
             self.start_limit_exit(symbol, trade, size, reason)
             return
+        if trade.get("software_target"):
+            self.maintain_target_order(symbol, trade, size)
 
     def scan(self, symbol, settings, now):
         seconds, _ = RESOLUTIONS[settings["timeframe"]]
