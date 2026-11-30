@@ -92,5 +92,5 @@ def rsi_exit(traded, seconds, now, position_size):
         return False
     current_rsi = rsi(traded)
     return current_rsi is not None and (
-        (position_size > 0 and current_rsi > 72) or (position_size < 0 and current_rsi <= 20)
+        (position_size > 0 and current_rsi >= 72) or (position_size < 0 and current_rsi <= 20)
     )
