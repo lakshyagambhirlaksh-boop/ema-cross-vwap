@@ -17,7 +17,7 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 
 - A long setup starts when a candle closes below the lower 20-period, two-deviation Bollinger Band with RSI(14) below 32.
 - The bot checks the last traded price for a break above the signal high. The setup can carry into later candles, and a newer qualifying signal replaces it.
-- A breakout can open a long only when Supertrend (ATR length 10, multiplier 3) is bullish on the latest completed 4-hour candle.
+- A breakout can open a long only when Supertrend (ATR length 10, multiplier 3) is bullish on the latest completed 2-hour candle.
 - Entries start with a post-only limit order at the best bid or ask. The bot checks every two seconds and reprices up to nine times. After about 19 seconds it may use a market order if the maker order has no fills and cancellation is confirmed. If a maker order partially fills, the bot cancels the rest and protects the filled lots. Exchange latency can extend the wait.
 - The stop is the signal candle low. The target is the highest high of the last 60 completed candles at the entry trigger.
 - Running-candle RSI triggers a long exit when it rises above 70. The RSI threshold for tracked short positions remains 20 or lower.

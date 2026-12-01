@@ -509,7 +509,7 @@ class LiveStrategy:
         candles = fetch_candles(self.public, symbol, SUPERTREND_TIMEFRAME, now)
         closed = [candle for candle in candles if candle.time <= latest_closed]
         if len(closed) < 10 or closed[-1].time != latest_closed:
-            raise ValueError("Waiting for completed 4-hour Supertrend data.")
+            raise ValueError("Waiting for completed 2-hour Supertrend data.")
         bullish = supertrend_bullish(closed)
         self.supertrend_cache[symbol] = (latest_closed, bullish)
         return bullish

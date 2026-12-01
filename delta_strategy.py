@@ -10,8 +10,8 @@ RESOLUTIONS = {
     "10 min": (600, "5m"), "15 min": (900, "15m"), "30 min": (1800, "30m"),
     "1 hr": (3600, "1h"),
 }
-SUPERTREND_TIMEFRAME = "4 hr"
-SUPERTREND_SECONDS = 4 * 3600
+SUPERTREND_TIMEFRAME = "2 hr"
+SUPERTREND_SECONDS = 2 * 3600
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ def candle_history_start(timeframe, now):
 
 
 def fetch_candles(fetch, symbol, timeframe, now, *, start=None):
-    seconds, resolution = ((SUPERTREND_SECONDS, "4h") if timeframe == SUPERTREND_TIMEFRAME
+    seconds, resolution = ((SUPERTREND_SECONDS, "2h") if timeframe == SUPERTREND_TIMEFRAME
                            else RESOLUTIONS[timeframe])
     query = urlencode({
         "symbol": symbol, "resolution": resolution,
