@@ -16,13 +16,12 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 ## Trading rules
 
 - A long setup starts when a candle closes below the lower 20-period, two-deviation Bollinger Band with RSI(14) below 32.
-- The bot checks the last traded price for a break above the signal high during the next five candles. A newer qualifying signal replaces it.
+- The bot checks the last traded price for a break above the signal high. The setup can carry into later candles, and a newer qualifying signal replaces it.
 - A breakout can open a long only when Supertrend (ATR length 10, multiplier 3) is bullish on the latest completed 4-hour candle.
 - Entries start with a post-only limit order at the best bid or ask. The bot checks every two seconds and reprices up to nine times. After about 19 seconds it may use a market order if the maker order has no fills and cancellation is confirmed. If a maker order partially fills, the bot cancels the rest and protects the filled lots. Exchange latency can extend the wait.
-- The stop is the signal candle low. The target is the highest high of the last 55 completed candles at the entry trigger.
-- Ten seconds after confirming a fill, the Python bot submits a reduce-only post-only limit at the exact target price. If Delta rejects it as marketable, the bot can retry at the same price.
-- Running-candle RSI triggers a long exit at 72 or higher. The RSI threshold for tracked short positions remains 20 or lower.
-- The stop stays local until triggered. For a stop, RSI, or dashboard close, the bot first cancels its resting target, checks the remaining position, and requests a reduce-only post-only exit. Those exits can reprice every two seconds for up to 20 seconds. The position stays open until an exit fills.
+- The stop is the signal candle low. The target is the highest high of the last 60 completed candles at the entry trigger.
+- Running-candle RSI triggers a long exit when it rises above 70. The RSI threshold for tracked short positions remains 20 or lower.
+- For new positions, the bot stores the stop and target locally and monitors Delta's last traded price. Bot-triggered exits use reduce-only post-only limit orders. The bot checks and reprices the order every two seconds for up to 20 seconds, then leaves the limit resting and continues checking it. The position stays open until the exit fills. This requires the bot and its Delta connection to stay online.
 
 The Python engine uses Delta candle data. It builds 10-minute candles from consecutive 5-minute candles and uses UTC day boundaries for session VWAP. Exact indicator parity with Delta's chart and the live order lifecycle have yet to be verified. Strategy entry and exit reason labels are available for orders sent by versions that include reason tags.
 

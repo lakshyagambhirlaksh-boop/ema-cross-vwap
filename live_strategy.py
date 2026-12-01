@@ -21,9 +21,6 @@ MAKER_INTERVAL = 2
 MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
 MAX_ORDER_REPLACEMENTS = 5
-TARGET_ORDER_DELAY = 10
-TARGET_LOOKBACK = 55
-LONG_BREAKOUT_CANDLES = 5
 
 
 class DeltaOrderError(ValueError):
@@ -129,10 +126,6 @@ class LiveStrategy:
             if "maker" in trade:
                 raise ValueError("The entry order is still being reconciled. Try again shortly.")
             if trade.get("limit_exit"):
-                now = time.time()
-                trade = self.save_limit_exit(symbol, trade, deadline=now + 20, next_check=now,
-                                             attempts=int(bool(trade["limit_exit"].get("client_id"))),
-                                             retry_edit=False, edit_retries=0)
                 self.manage_limit_exit(symbol, trade, size)
                 return
         else:
@@ -366,45 +359,7 @@ class LiveStrategy:
         if risk <= 0 or direction * (target - entry) <= 0 or target <= 0:
             raise ValueError("Fill was outside the valid stop range.")
         with self.lock:
-            self.save_trade(symbol, {**trade, "protected": True, "software_target": format(target, "f"),
-                                     "target_due": time.time() + TARGET_ORDER_DELAY})
-
-    def save_target_order(self, symbol, trade, client_id, next_check):
-        updated = {**trade, "target_client_id": client_id, "target_check": next_check}
-        with self.lock:
-            self.save_trade(symbol, updated)
-        return updated
-
-    def maintain_target_order(self, symbol, trade, size):
-        now = time.time()
-        if now < max(trade.get("target_due", trade.get("opened_at", now) + TARGET_ORDER_DELAY),
-                     trade.get("target_check", 0)):
-            return
-        client_id = trade.get("target_client_id")
-        if client_id:
-            order = self.find_order(trade["id"], client_id)
-            if order and order["state"] not in ("closed", "cancelled", "rejected"):
-                self.save_target_order(symbol, trade, client_id, time.time() + MAKER_INTERVAL)
-                return
-            remaining = int(self.position(trade["id"])["size"])
-            if not remaining or (remaining > 0) != (size > 0) or abs(remaining) > trade["lots"]:
-                return
-            size = remaining
-            trade = self.save_target_order(symbol, trade, None, now)
-        side = "sell" if size > 0 else "buy"
-        target = Decimal(trade["software_target"])
-        client_id = strategy_order_id("ema-tp-")
-        trade = self.save_target_order(symbol, trade, client_id, time.time() + MAKER_INTERVAL)
-        try:
-            self.call("POST", "/v2/orders", {
-                "product_symbol": symbol, "side": side, "size": abs(size), "order_type": "limit_order",
-                "limit_price": format(target, "f"), "time_in_force": "gtc", "post_only": True,
-                "reduce_only": True, "client_order_id": client_id,
-            })
-        except DeltaOrderError as error:
-            if not error.outcome_unknown:
-                self.save_target_order(symbol, trade, None, time.time() + MAKER_INTERVAL)
-            raise
+            self.save_trade(symbol, {**trade, "protected": True, "software_target": format(target, "f")})
 
     def cancel_target_order(self, trade):
         client_id = trade.get("target_client_id")
@@ -435,7 +390,9 @@ class LiveStrategy:
         if trade.get("target_client_id"):
             if not self.cancel_target_order(trade):
                 return
-            trade = self.save_target_order(symbol, trade, None, 0)
+            trade = {**trade, "target_client_id": None}
+            with self.lock:
+                self.save_trade(symbol, trade)
             remaining = int(self.position(trade["id"])["size"])
             if not remaining or (remaining > 0) != (size > 0) or abs(remaining) > trade["lots"]:
                 return
@@ -454,38 +411,21 @@ class LiveStrategy:
                 return
             size = remaining
             trade = self.save_limit_exit(symbol, trade, client_id=None, attempts=attempts,
-                                         deadline=time.time() + 20, retry_edit=False, edit_retries=0)
+                                         deadline=time.time() + 20)
             order = None
         if not order and attempts >= 1 + MAX_ORDER_REPLACEMENTS:
             raise ValueError("Exit retry limit reached. Position is still open. Check Delta.")
-        retry_edit = state.get("retry_edit", False)
-        if order and time.time() >= state["deadline"] and not retry_edit:
+        if order and time.time() >= state["deadline"]:
             self.save_limit_exit(symbol, trade, next_check=time.time() + MAKER_INTERVAL)
             return
         price = self.maker_quote(symbol, side)
         trade = self.save_limit_exit(symbol, trade, next_check=time.time() + MAKER_INTERVAL)
         if order:
-            if price == Decimal(str(order["limit_price"])):
-                if retry_edit:
-                    self.save_limit_exit(symbol, trade, retry_edit=False)
-                return
-            if not retry_edit and time.time() >= state["deadline"]:
-                return
-            retries = state.get("edit_retries", 0) + int(retry_edit)
-            if retry_edit:
-                trade = self.save_limit_exit(symbol, trade, edit_retries=retries,
-                                             retry_edit=retries < MAX_ORDER_REPLACEMENTS)
-            try:
+            if time.time() < state["deadline"] and price != Decimal(str(order["limit_price"])):
                 self.call("PUT", "/v2/orders", {
                     "id": order["id"], "product_id": trade["id"],
                     "limit_price": format(price, "f"), "post_only": True,
                 })
-            except DeltaOrderError as error:
-                if error.code == "immediate_execution_post_only" and retries < MAX_ORDER_REPLACEMENTS:
-                    self.save_limit_exit(symbol, trade, retry_edit=True, edit_retries=retries)
-                raise
-            if retry_edit:
-                self.save_limit_exit(symbol, trade, retry_edit=False)
         else:
             client_id = strategy_order_id(state["reason"])
             trade = self.save_limit_exit(symbol, trade, client_id=client_id, attempts=attempts + 1)
@@ -498,9 +438,7 @@ class LiveStrategy:
                 })
             except DeltaOrderError as error:
                 if not error.outcome_unknown:
-                    # Delta rejects expired signatures before accepting an order.
-                    self.save_limit_exit(symbol, trade, client_id=None,
-                                         attempts=attempts if error.code == "expired_signature" else attempts + 1)
+                    self.save_limit_exit(symbol, trade, client_id=None)
                 raise
 
     def manage(self, symbol, trade, now):
@@ -543,10 +481,16 @@ class LiveStrategy:
             return
         if trade.get("software_target"):
             last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
-            stop = Decimal(trade["stop"])
+            stop, target = Decimal(trade["stop"]), Decimal(trade["software_target"])
             stop_hit = last <= stop if size > 0 else last >= stop
-            if stop_hit:
-                self.start_limit_exit(symbol, trade, size, "ema-sl-")
+            target_hit = last >= target if size > 0 else last <= target
+            # Existing trades may still have a resting target from the prior version.
+            if target_hit and not stop_hit and trade.get("target_client_id"):
+                order = self.find_order(trade["id"], trade["target_client_id"])
+                target_hit = not order or order["state"] in ("closed", "cancelled", "rejected")
+            if stop_hit or target_hit:
+                reason = "ema-sl-" if stop_hit else "ema-tp-"
+                self.start_limit_exit(symbol, trade, size, reason)
                 return
         seconds, _ = RESOLUTIONS[trade["timeframe"]]
         traded = fetch_candles(self.public, symbol, trade["timeframe"], now)
@@ -556,8 +500,6 @@ class LiveStrategy:
                 self.last_candle[symbol] = (now // seconds - 1) * seconds
             self.start_limit_exit(symbol, trade, size, reason)
             return
-        if trade.get("software_target"):
-            self.maintain_target_order(symbol, trade, size)
 
     def allows_long(self, symbol, now):
         latest_closed = (now // SUPERTREND_SECONDS - 1) * SUPERTREND_SECONDS
@@ -583,10 +525,10 @@ class LiveStrategy:
         if needs_candles:
             traded = fetch_candles(self.public, symbol, settings["timeframe"], now)
             closed = [candle for candle in traded if candle.time + seconds <= now]
-            if len(closed) < TARGET_LOOKBACK or closed[-1].time != expected:
+            if len(closed) < 60 or closed[-1].time != expected:
                 return
             signal = bollinger_long_signal(closed)
-            target = max(candle.high for candle in closed[-TARGET_LOOKBACK:])
+            target = max(candle.high for candle in closed[-60:])
             with self.lock:
                 if not self.enabled or self.started_at != started_at:
                     return
@@ -599,11 +541,6 @@ class LiveStrategy:
         if not setup:
             return
         signal, target = setup
-        expires = signal.time + (1 + LONG_BREAKOUT_CANDLES) * seconds
-        if now >= expires:
-            with self.lock:
-                self.long_setups.pop(symbol, None)
-            return
         last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
         if not Decimal(str(signal.high)) < last < Decimal(str(target)):
             return
@@ -620,7 +557,7 @@ class LiveStrategy:
         if not self.maker_price_is_safe(trade, price):
             return
         with self.lock:
-            if not self.enabled or self.started_at != started_at or time.time() >= expires:
+            if not self.enabled or self.started_at != started_at:
                 return
             trade["lots"] = self.settings[symbol]["lots"]
             self.save_trade(symbol, trade)
@@ -654,10 +591,9 @@ class LiveStrategy:
                     settings = dict(self.settings) if self.enabled else {}
                     trades = dict(self.trades)
                     requests, self.close_requests = self.close_requests, {}
-                scan_symbols = (settings.keys() | trades.keys()) - requests.keys()
                 jobs = [pool.submit(self.process, symbol, settings.get(symbol), trades.get(symbol), now,
                                     requests.get(symbol))
-                        for symbol in (*requests, *scan_symbols)]
+                        for symbol in settings.keys() | trades.keys() | requests.keys()]
                 for job in jobs:
                     job.result()
                 self.wake.wait(max(0, 1 - (time.monotonic() - started)))
