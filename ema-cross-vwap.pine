@@ -7,6 +7,10 @@ if syminfo.prefix != "DELTAIN" or not chart.is_standard
 
 [basis, upper, lower] = ta.bb(close, 20, 2.0)
 float momentum = ta.rsi(close, 14)
+confirmedTrendDirection() =>
+    [_, direction] = ta.supertrend(3.0, 10)
+    direction[1]
+bool bullish4h = request.security(syminfo.tickerid, "240", confirmedTrendDirection(), lookahead = barmerge.lookahead_on) < 0
 int targetLookback = 55
 float target = ta.highest(high, targetLookback)
 var float signalHigh = na
@@ -24,7 +28,7 @@ else if barstate.isconfirmed
         signalHigh := high
         signalLow := low
         signalBar := bar_index
-    if not na(signalBar) and bar_index - signalBar < 5 and bar_index >= targetLookback - 1 and target > signalHigh + syminfo.mintick
+    if bullish4h and not na(signalBar) and bar_index - signalBar < 5 and bar_index >= targetLookback - 1 and target > signalHigh + syminfo.mintick
         strategy.entry("Long", strategy.long, stop = signalHigh + syminfo.mintick)
         strategy.exit("Long SL/TP", from_entry = "Long", stop = signalLow, limit = target)
     else

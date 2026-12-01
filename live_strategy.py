@@ -10,7 +10,10 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from delta_client import tradeable_product
-from delta_strategy import RESOLUTIONS, bollinger_long_signal, fetch_candles, rsi_exit
+from delta_strategy import (
+    RESOLUTIONS, SUPERTREND_SECONDS, SUPERTREND_TIMEFRAME, bollinger_long_signal,
+    fetch_candles, rsi_exit, supertrend_bullish,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -58,6 +61,7 @@ class LiveStrategy:
         self.enabled = bool(self.settings)
         self.last_candle = {}
         self.long_setups = {}
+        self.supertrend_cache = {}
         self.errors = {}
         self.close_requests = {}
         self.trades = json.loads(journal.read_text()) if journal.exists() else {}
@@ -555,6 +559,19 @@ class LiveStrategy:
         if trade.get("software_target"):
             self.maintain_target_order(symbol, trade, size)
 
+    def allows_long(self, symbol, now):
+        latest_closed = (now // SUPERTREND_SECONDS - 1) * SUPERTREND_SECONDS
+        cached = self.supertrend_cache.get(symbol)
+        if cached and cached[0] == latest_closed:
+            return cached[1]
+        candles = fetch_candles(self.public, symbol, SUPERTREND_TIMEFRAME, now)
+        closed = [candle for candle in candles if candle.time <= latest_closed]
+        if len(closed) < 10 or closed[-1].time != latest_closed:
+            raise ValueError("Waiting for completed 4-hour Supertrend data.")
+        bullish = supertrend_bullish(closed)
+        self.supertrend_cache[symbol] = (latest_closed, bullish)
+        return bullish
+
     def scan(self, symbol, settings, now):
         seconds, _ = RESOLUTIONS[settings["timeframe"]]
         expected = (now // seconds - 1) * seconds
@@ -589,6 +606,8 @@ class LiveStrategy:
             return
         last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
         if not Decimal(str(signal.high)) < last < Decimal(str(target)):
+            return
+        if not self.allows_long(symbol, int(time.time())):
             return
         if int(self.position(settings["id"])["size"]):
             return

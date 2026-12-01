@@ -10,6 +10,8 @@ RESOLUTIONS = {
     "10 min": (600, "5m"), "15 min": (900, "15m"), "30 min": (1800, "30m"),
     "1 hr": (3600, "1h"),
 }
+SUPERTREND_TIMEFRAME = "4 hr"
+SUPERTREND_SECONDS = 4 * 3600
 
 
 @dataclass(frozen=True)
@@ -23,14 +25,15 @@ class Candle:
 
 
 def candle_history_start(timeframe, now):
-    seconds, _ = RESOLUTIONS[timeframe]
+    seconds = SUPERTREND_SECONDS if timeframe == SUPERTREND_TIMEFRAME else RESOLUTIONS[timeframe][0]
     native_seconds = 300 if timeframe == "10 min" else seconds
     history = min(1999 * native_seconds, max(2 * 86400, 300 * seconds))
     return now - history
 
 
 def fetch_candles(fetch, symbol, timeframe, now, *, start=None):
-    seconds, resolution = RESOLUTIONS[timeframe]
+    seconds, resolution = ((SUPERTREND_SECONDS, "4h") if timeframe == SUPERTREND_TIMEFRAME
+                           else RESOLUTIONS[timeframe])
     query = urlencode({
         "symbol": symbol, "resolution": resolution,
         "start": candle_history_start(timeframe, now) if start is None else start, "end": now,
@@ -54,6 +57,31 @@ def fetch_candles(fetch, symbol, timeframe, now, *, start=None):
         if [c.time for c in group] == [start, start + 300]
         or (group[0].time == start and now < start + 300)
     ]
+
+
+def supertrend_bullish(candles, length=10, multiplier=3):
+    if len(candles) < length:
+        return False
+    true_ranges = [candles[0].high - candles[0].low]
+    for previous, candle in zip(candles, candles[1:]):
+        true_ranges.append(max(candle.high - candle.low, abs(candle.high - previous.close),
+                               abs(candle.low - previous.close)))
+    atr = mean(true_ranges[:length])
+    seed = candles[length - 1]
+    middle = (seed.high + seed.low) / 2
+    upper, lower = middle + multiplier * atr, middle - multiplier * atr
+    bullish = False
+    for index in range(length, len(candles)):
+        previous, candle = candles[index - 1], candles[index]
+        atr += (true_ranges[index] - atr) / length
+        middle = (candle.high + candle.low) / 2
+        basic_upper, basic_lower = middle + multiplier * atr, middle - multiplier * atr
+        if basic_upper < upper or previous.close > upper:
+            upper = basic_upper
+        if basic_lower > lower or previous.close < lower:
+            lower = basic_lower
+        bullish = candle.close >= lower if bullish else candle.close > upper
+    return bullish
 
 
 def rsi(candles, length=14):
