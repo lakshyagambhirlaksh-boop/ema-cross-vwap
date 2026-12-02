@@ -93,24 +93,6 @@
   <main>
     <h1>Delta Strategy Dashboard</h1>
     <section>
-      <form id="timeframe-form">
-        <label>Timeframe
-          <select id="timeframe" required disabled>
-            <option value="" hidden>Set at Start</option>
-            <option>1 min</option>
-            <option selected>3 min</option>
-            <option>5 min</option>
-            <option>10 min</option>
-            <option>15 min</option>
-            <option>30 min</option>
-            <option>1 hr</option>
-          </select>
-        </label>
-        <button type="submit" id="timeframe-submit" disabled>Submit timeframe</button>
-      </form>
-      <p id="timeframe-status" role="status">Timeframe for next Start · 3 min</p>
-    </section>
-    <section>
       <h2>Strategy controls</h2>
       <div class="controls">
         <button type="button" id="start" disabled>Start strategy</button>
@@ -247,38 +229,6 @@
       refreshActivity();
     }
 
-    const timeframeForm = document.querySelector("#timeframe-form");
-    const timeframe = document.querySelector("#timeframe");
-    const timeframeSubmit = document.querySelector("#timeframe-submit");
-    const timeframeStatus = document.querySelector("#timeframe-status");
-    const timeframeStorageKey = "delta-strategy-timeframe";
-    let selectedTimeframe = timeframe.value;
-    let confirmedLiveTimeframe = null;
-    try {
-      const savedTimeframe = localStorage.getItem(timeframeStorageKey);
-      if (savedTimeframe && [...timeframe.options].some(option => option.value === savedTimeframe)) {
-        selectedTimeframe = savedTimeframe;
-        timeframe.value = selectedTimeframe;
-      }
-    } catch {
-      // The timeframe can still be selected for this page.
-    }
-    function showNextTimeframe() {
-      timeframeStatus.textContent = "Timeframe for next Start · " + selectedTimeframe;
-    }
-    showNextTimeframe();
-    timeframeForm.addEventListener("submit", event => {
-      event.preventDefault();
-      if (timeframe.disabled) return;
-      selectedTimeframe = timeframe.value;
-      showNextTimeframe();
-      try {
-        localStorage.setItem(timeframeStorageKey, selectedTimeframe);
-      } catch {
-        // The current page still uses the submitted timeframe.
-      }
-    });
-
     const start = document.querySelector("#start");
     const stop = document.querySelector("#stop");
     const status = document.querySelector("#strategy-status");
@@ -317,19 +267,6 @@
     function showStrategyState(state) {
       start.disabled = state.running || state.entry_available === false;
       stop.disabled = !state.running;
-      const wasLocked = timeframe.disabled;
-      timeframe.disabled = state.running;
-      timeframeSubmit.disabled = state.running;
-      if (state.running) {
-        const activeTimeframe = state.timeframe || confirmedLiveTimeframe;
-        timeframe.value = activeTimeframe || "";
-        timeframeStatus.textContent = activeTimeframe ? "Live timeframe · " + activeTimeframe :
-          "Timeframe locked to the setting confirmed at Start.";
-      } else {
-        confirmedLiveTimeframe = null;
-        if (wasLocked) timeframe.value = selectedTimeframe;
-        showNextTimeframe();
-      }
       status.textContent = (state.entry_available === false ? "Options setup pending" :
         state.running ? "Running live" : "Entries stopped") +
         " · " + state.positions + " tracked position(s)";
@@ -377,7 +314,6 @@
           }
         }
         if (!response.ok) throw new Error(state.message);
-        if (action === "start") confirmedLiveTimeframe = settings.timeframe;
         showStrategyState(state);
       } catch (error) {
         status.textContent = "Could not " + action + " strategy. " + error.message;
@@ -395,8 +331,8 @@
         return;
       }
       if (window.confirm("Start live strategy on " + contracts.join(", ") + "? " +
-          selectedTimeframe + ", " + lots + " lot(s) per contract.")) {
-        controlStrategy("start", { contracts, timeframe: selectedTimeframe, lots });
+          lots + " lot(s) per leg.")) {
+        controlStrategy("start", { contracts, lots });
       }
     });
     stop.addEventListener("click", () => controlStrategy("stop"));
