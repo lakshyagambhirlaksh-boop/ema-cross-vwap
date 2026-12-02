@@ -18,6 +18,7 @@ from options_strategy import RULES, Option, plan_adjustment, plan_entry
 MAX_ATTEMPTS = 21
 TERMINAL = {"cancelled", "closed", "rejected"}
 FINAL_PROFIT_RATE = Decimal("0.05")
+PROFIT_REENTRY_SECONDS = 15 * 60
 logger = logging.getLogger(__name__)
 
 
@@ -122,6 +123,10 @@ class LiveOptions:
             if not self.state["enabled"]:
                 return
             cycle = self.state["cycles"].get(asset)
+        if cycle and cycle["phase"] == "done" and cycle.get("reenter_at") is not None:
+            if now.timestamp() < cycle["reenter_at"]:
+                return
+            cycle = None
         if cycle and now >= self.expiry(cycle["expiry"]):
             cycle = None
         date = cycle["expiry"] if cycle else chain["daily_expiry"]
@@ -160,7 +165,7 @@ class LiveOptions:
             cycle = self.plan(asset, cycle, products, plan)
         elif cycle["phase"] == "final":
             if self.final_profit_reached(cycle, products):
-                self.queue_unwind(asset, cycle)
+                self.queue_unwind(asset, cycle, profit_exit=True)
             return
         if cycle["phase"] in ("pending", "unwind"):
             if cycle["orders"] and not cycle["pending"]:
@@ -290,8 +295,12 @@ class LiveOptions:
             holdings.pop(leg["symbol"], None)
         if filled < leg["left"]:
             remainder.insert(0, {**leg, "left": leg["left"] - filled})
-        self.save_cycle(asset, {**cycle, "holdings": holdings, "orders": remainder, "pending": None,
-                                "next_attempt": max(cycle["next_attempt"], time.time())})
+        now = time.time()
+        updated = {**cycle, "holdings": holdings, "orders": remainder, "pending": None,
+                   "next_attempt": max(cycle["next_attempt"], now)}
+        if cycle.get("profit_exit") and not holdings and not remainder:
+            updated.update(phase="done", reenter_at=now + PROFIT_REENTRY_SECONDS)
+        self.save_cycle(asset, updated)
 
     def on_exhaustion(self, asset, cycle):
         if cycle["phase"] == "unwind":
@@ -299,9 +308,9 @@ class LiveOptions:
             raise ValueError("Unwind retries exhausted. Check remaining legs on Delta.")
         self.queue_unwind(asset, cycle)
 
-    def queue_unwind(self, asset, cycle):
+    def queue_unwind(self, asset, cycle, *, profit_exit=False):
         holdings = sorted(cycle["holdings"].items(), key=lambda item: item[1]["size"] > 0)
         orders = [{"symbol": symbol, "product_id": position["product_id"], "left": abs(position["size"]),
                    "side": "buy" if position["size"] < 0 else "sell", "reduce_only": True, "attempts": 0}
                   for symbol, position in holdings]
-        self.save_cycle(asset, {**cycle, "phase": "unwind", "orders": orders})
+        self.save_cycle(asset, {**cycle, "phase": "unwind", "orders": orders, "profit_exit": profit_exit})
