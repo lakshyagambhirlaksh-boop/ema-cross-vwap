@@ -137,6 +137,9 @@ class LiveOptions:
         if cycle is None:
             if not selected or clock_time(17) <= now.time() < clock_time(17, 31):
                 return
+            if not options and products:
+                statuses = ", ".join(sorted({row["status"] or "unknown" for row in products.values()}))
+                raise ValueError(f"Delta daily options are unavailable for market orders ({statuses}).")
             sellable = [contract for symbol, contract in options.items()
                         if (decimal_value(products[symbol]["bid"]) or 0) > 0]
             plan = plan_entry(sellable, asset, expiry, spot, lots)
@@ -155,6 +158,10 @@ class LiveOptions:
                 return
             cycle = self.plan(asset, cycle, products, plan)
         if cycle["phase"] in ("pending", "unwind"):
+            if cycle["orders"] and not cycle["pending"]:
+                row = products.get(cycle["orders"][0]["symbol"])
+                if row and row["status"] not in (None, "operational"):
+                    raise ValueError(f"Waiting for Delta market orders to reopen ({row['status']}).")
             self.execute(asset, cycle, spot)
         elif cycle["phase"] == "blocked":
             raise ValueError("Unwind retries exhausted. Check remaining legs on Delta.")
