@@ -124,11 +124,9 @@
           <label>Lots per leg
             <input id="quantity" name="quantity" form="contract-form" type="number" min="1" step="1" value="1" required>
           </label>
-          <button type="submit" form="contract-form">Save contract selection</button>
         </div>
       </div>
       <p id="strategy-status" role="status">Stopped</p>
-      <p id="contract-status" role="status"></p>
     </section>
     <section>
       <h2>Strategy contracts</h2>
@@ -141,7 +139,9 @@
             <label><input type="checkbox" name="contract" value="ETH" checked> Ethereum (ETH)</label>
           </div>
         </fieldset>
+        <button type="submit">Save contract selection</button>
       </form>
+      <p id="contract-status" role="status"></p>
     </section>
     <section aria-labelledby="chains-heading">
       <h2 id="chains-heading">Delta options chains</h2>
