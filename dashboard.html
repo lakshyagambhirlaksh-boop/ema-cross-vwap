@@ -87,7 +87,7 @@
     .positions-table th, .positions-table td { padding: .5rem; text-align: left; border-bottom: 1px solid #2d4055; }
     .option-chain + .option-chain { margin-top: 1.5rem; }
     .option-chain h3 { margin-bottom: .35rem; }
-    .option-chain label { display: inline-grid; margin-bottom: .6rem; }
+    .options-expiry { display: inline-grid; margin-bottom: .6rem; }
     .option-chain-table { max-height: 22rem; overflow: auto; }
     .option-chain-table th, .option-chain-table td { white-space: nowrap; font-size: .8rem; }
     .option-chain-table thead { position: sticky; top: 0; background: #1d2e40; }
@@ -145,13 +145,13 @@
     </section>
     <section aria-labelledby="chains-heading">
       <h2 id="chains-heading">Delta options chains</h2>
+      <label class="options-expiry">Expiry (IST) <select id="options-expiry" disabled></select></label>
       <p id="chains-status" role="status">Loading options from Delta?</p>
       <div id="option-chains"></div>
       <template id="option-chain-template">
         <div class="option-chain">
           <h3></h3>
           <p class="option-pair"></p>
-          <label>Expiry (IST) <select></select></label>
           <div class="positions-table option-chain-table" tabindex="0">
             <table>
               <thead><tr>
@@ -489,22 +489,35 @@
     const chainContainer = document.querySelector("#option-chains");
     const chainTemplate = document.querySelector("#option-chain-template");
     const chainViews = new Map();
+    const optionsExpiry = document.querySelector("#options-expiry");
     const optionTime = new Intl.DateTimeFormat("en-IN", {
       timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", second: "2-digit"
     });
     let optionsPending = false;
     let optionsData = {};
+    let listedExpiries = "";
+    let chosenExpiry = null;
+    optionsExpiry.addEventListener("change", () => {
+      chosenExpiry = optionsExpiry.value;
+      for (const [asset, chain] of Object.entries(optionsData)) renderChain(asset, chain);
+    });
+    function updateOptionsExpiry() {
+      const btcDates = new Set((optionsData.BTC?.rows ?? []).map(row => row.expiry));
+      const dates = [...new Set((optionsData.ETH?.rows ?? []).map(row => row.expiry))]
+        .filter(date => btcDates.has(date)).sort();
+      if (dates.join(",") === listedExpiries) return;
+      optionsExpiry.replaceChildren(...dates.map((date, index) =>
+        new Option(index === 0 ? date + " (nearest)" : date, date)));
+      if (!dates.includes(chosenExpiry)) chosenExpiry = null;
+      if (dates.length) optionsExpiry.value = chosenExpiry ?? dates[0];
+      optionsExpiry.disabled = !dates.length;
+      listedExpiries = dates.join(",");
+    }
     function renderChain(asset, data) {
       let view = chainViews.get(asset);
       if (!view) {
         const element = chainTemplate.content.firstElementChild.cloneNode(true);
-        const expiry = element.querySelector("select");
-        view = { element, expiry, rows: element.querySelector("tbody"), signature: "", chosenExpiry: null };
-        expiry.setAttribute("aria-label", asset + " expiry");
-        expiry.addEventListener("change", () => {
-          view.chosenExpiry = expiry.value;
-          renderChain(asset, optionsData[asset]);
-        });
+        view = { element, rows: element.querySelector("tbody"), signature: "" };
         chainViews.set(asset, view);
         chainContainer.append(element);
       }
@@ -516,16 +529,7 @@
         ? "Daily candidate: " + pair.call + " (" + pair.call_delta + ") and " + pair.put +
           " (" + pair.put_delta + ") ? Delta gap " + pair.delta_gap
         : "No qualifying pair for daily expiry " + data.daily_expiry + ".";
-      const dates = [...new Set(data.rows.map(row => row.expiry))].sort();
-      if (dates.join(",") !== view.dates) {
-        view.expiry.replaceChildren(...dates.map((date, index) =>
-          new Option(index === 0 ? date + " (nearest)" : date, date)));
-        if (!dates.includes(view.chosenExpiry)) view.chosenExpiry = null;
-        if (dates.length) view.expiry.value = view.chosenExpiry ?? dates[0];
-        view.expiry.disabled = !dates.length;
-        view.dates = dates.join(",");
-      }
-      const filtered = data.rows.filter(row => row.expiry === view.expiry.value);
+      const filtered = data.rows.filter(row => row.expiry === optionsExpiry.value);
       const signature = JSON.stringify(filtered);
       if (signature === view.signature) return;
       const rows = document.createDocumentFragment();
@@ -549,6 +553,7 @@
         if (!response.ok) throw new Error();
         const data = await response.json();
         optionsData = data.chains;
+        updateOptionsExpiry();
         for (const [asset, chain] of Object.entries(optionsData)) renderChain(asset, chain);
         chainStatus.textContent = data.stale ? (data.updated_at
           ? "Delta quotes delayed. Showing the last available data." : "Delta quotes unavailable. Retrying…") :
