@@ -25,6 +25,7 @@ from delta_client import (
     public_delta, strategy_activity, tradeable_product, valid_contract_symbol,
 )
 from live_strategy import LiveStrategy
+from live_options import LiveOptions
 from options_chain import OPTIONS_TICKERS, analyze_chain
 
 
@@ -37,6 +38,7 @@ DASHBOARD_PORT = int(os.environ.get("DASHBOARD_PORT", "8768"))
 
 STATE_DIR = Path(os.environ.get("DELTA_STATE_DIR", str(DASHBOARD.parent)))
 STRATEGY = LiveStrategy(delta_request, public_delta, STATE_DIR / ".delta-positions.json")
+OPTIONS = LiveOptions(delta_request, public_delta, STATE_DIR / ".delta-options.json")
 OPTIONS_LOCK = Lock()
 OPTIONS_SNAPSHOT = {"chains": {}, "loading": True}
 OPTIONS_NEXT_REFRESH = 0
@@ -100,11 +102,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/strategy/stop":
             try:
-                STRATEGY.stop()
+                OPTIONS.stop()
             except OSError:
                 self.send_json(503, {"message": "New entries stopped, but Stop could not be saved for a restart."})
                 return
-            self.send_json(200, STRATEGY.status())
+            self.send_json(200, OPTIONS.status())
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -115,7 +117,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"message": "Invalid order. Check the contract, side, and lots."})
             return
         if self.path == "/api/strategy/start":
-            self.send_json(409, {"message": "Options trading is pending setup. Futures entries are disabled."})
+            try:
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid options settings.")
+                OPTIONS.start(data.get("contracts"), data.get("lots"))
+            except (ValueError, OSError) as error:
+                self.send_json(409, {"message": str(error)})
+            else:
+                self.send_json(200, OPTIONS.status())
             return
         if self.path == "/api/positions/close":
             self.request_position_close(data)
@@ -125,7 +134,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if type(lots) is not int or not 1 <= lots <= 2_147_483_647:
                 self.send_json(400, {"message": "Enter a valid whole number of lots."})
                 return
-            self.send_json(200, {"applied": False})
+            try:
+                applied = OPTIONS.update_lots(lots)
+            except OSError:
+                self.send_json(503, {"message": "Could not save the lot size."})
+            else:
+                self.send_json(200, {"applied": applied})
             return
         try:
             order = order_payload(data)
@@ -203,7 +217,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_activity()
             return
         if path == "/api/strategy":
-            self.send_json(200, STRATEGY.status())
+            self.send_json(200, OPTIONS.status())
             return
         if path == "/api/strategy-check":
             query = parse_qs(parsed.query)
@@ -381,6 +395,7 @@ def main():
     with DashboardServer(("127.0.0.1", port), handler) as server:
         if not positions_only:
             STRATEGY.launch()
+            OPTIONS.launch()
         address = f"http://127.0.0.1:{server.server_port}/"
         print(f"{'Read-only positions feed' if positions_only else 'Dashboard'}: {address}", flush=True)
         try:

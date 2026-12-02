@@ -50,6 +50,8 @@ def analyze_chain(tickers, now):
             spot_samples[asset] = (timestamp, spot)
         chains[asset]["rows"].append({
             "symbol": symbol, "kind": kind, "strike": str(strike), "expiry": expiry.date().isoformat(),
+            "product_id": ticker.get("product_id"), "status": ticker.get("product_trading_status"),
+            "contract_value": ticker.get("contract_value"),
             "delta": str(delta) if delta is not None else None,
             "bid": quotes.get("best_bid"), "ask": quotes.get("best_ask"), "mark": ticker.get("mark_price"),
             "iv": quotes.get("mark_iv"), "oi": ticker.get("oi_contracts"), "volume": ticker.get("volume"),

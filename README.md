@@ -1,6 +1,10 @@
 # Delta Strategy Dashboard
 
-The futures strategy has been retired from automatic entry. The dashboard still monitors positions and can manage exits for any previously tracked futures positions. The BTC and ETH daily-options rules are implemented in `options_strategy.py`. Live options execution and scheduling are pending.
+The dashboard runs the BTC and ETH daily-options strategy. The futures strategy has been retired from automatic entry. The dashboard can still manage exits for previously tracked futures positions.
+
+Select BTC and/or ETH, enter the lots per leg, save the selection, and click **Start strategy** to enable live orders. The engine uses the current daily expiry, with a daily entry pause from 5:00 PM through 5:30 PM IST. Starting at or after 5:31 PM IST allows the next daily expiry. The shared expiry dropdown shows listed expiries. Daily entries follow the schedule automatically.
+
+The bot uses market orders and persists each order reference before submission. If Delta gives an ambiguous response, the bot reconciles the original order ID before proceeding. An incomplete leg gets up to 20 retries, at least one second apart. After exhaustion the bot attempts to close the strategy-owned legs with reduce-only market orders. Clicking **Stop strategy** pauses new orders immediately, including any unfinished adjustment. Already submitted orders can still fill.
 
 A local dashboard and Python trading engine for Delta Exchange India futures. The dashboard lists the ten configured perpetuals and any active dated futures returned by Delta India. The engine validates each contract against Delta's product metadata. The dashboard also shows connection status, open positions, and recent order activity. The repository includes a separate TradingView Pine strategy.
 

@@ -342,7 +342,7 @@
     function showSavedContracts(count, lots) {
       const lotLabel = lots === 1 ? " lot" : " lots";
       const contractLabel = count === 1 ? " contract selected." : " contracts selected.";
-      contractStatus.textContent = "Saved " + lots + lotLabel + " per contract · " + count + contractLabel;
+      contractStatus.textContent = "Saved " + lots + lotLabel + " per leg · " + count + contractLabel;
     }
     try {
       const saved = JSON.parse(localStorage.getItem(contractSettingsKey) || "null");
@@ -386,7 +386,7 @@
         localStorage.setItem(contractSettingsKey, JSON.stringify({ contracts, lots }));
         if (applied) {
           contractStatus.textContent = "Live lot size updated to " + lots +
-            " per contract for new entries. Contract selection saved for the next start.";
+            " per leg for new entries. Contract selection saved for the next start.";
         } else {
           showSavedContracts(contracts.length, lots);
         }
@@ -523,7 +523,7 @@
     const activityRows = document.querySelector("#activity-rows");
     const strategyEntryReasons = new Set([
       "Confirmed EMA / VWAP entry", "Confirmed 8 EMA / VWAP entry",
-      "Bollinger Bands / RSI long entry", "Bollinger Bands / RSI short entry"
+      "Bollinger Bands / RSI long entry", "Bollinger Bands / RSI short entry", "Delta-neutral options entry"
     ]);
     const strategyReasons = new Set([
       ...strategyEntryReasons,
