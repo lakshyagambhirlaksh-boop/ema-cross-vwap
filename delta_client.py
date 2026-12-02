@@ -132,6 +132,8 @@ def dated_futures():
 def activity_row(order):
     client_id = order.get("client_order_id") or ""
     reason = next((label for prefix, label in ORDER_REASONS.items() if client_id.startswith(prefix)), None)
+    if client_id.startswith("bb-entry-") and order.get("side") == "sell":
+        reason = "Bollinger Bands / RSI short entry"
     stop_type = order.get("stop_order_type")
     if not reason:
         reason = {

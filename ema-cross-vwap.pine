@@ -1,5 +1,5 @@
 //@version=6
-strategy("Delta India - Bollinger Bands / RSI Long", overlay = true, pyramiding = 0,
+strategy("Delta India - Bollinger Bands / RSI", overlay = true, pyramiding = 0,
      calc_on_every_tick = true)
 
 if syminfo.prefix != "DELTAIN" or not chart.is_standard
@@ -10,25 +10,43 @@ float momentum = ta.rsi(close, 14)
 confirmedTrendDirection() =>
     [_, direction] = ta.supertrend(3.0, 10)
     direction[1]
-bool bullish2h = request.security(syminfo.tickerid, "120", confirmedTrendDirection(), lookahead = barmerge.lookahead_on) < 0
+float trend2h = request.security(syminfo.tickerid, "120", confirmedTrendDirection(), lookahead = barmerge.lookahead_on)
 float target = ta.highest(high, 60)
 var float signalHigh = na
 var float signalLow = na
+var float shortHigh = na
+var float shortLow = na
+var int shortBar = na
+float shortTarget = ta.lowest(low, 55)
 
-if strategy.position_size > 0
+if strategy.position_size != 0
     signalHigh := na
     signalLow := na
-    if momentum > 70
+    shortBar := na
+    if strategy.position_size > 0 and momentum > 71
         strategy.close("Long", comment = "RSI exit", immediately = true)
+    if strategy.position_size < 0 and momentum <= 25
+        strategy.close("Short", comment = "RSI exit", immediately = true)
 else if barstate.isconfirmed
     if close < lower and momentum < 32
         signalHigh := high
         signalLow := low
-    if bullish2h and not na(signalHigh) and bar_index >= 59 and target > signalHigh + syminfo.mintick
+    if not na(shortBar) and (bar_index - shortBar >= 5 or high > shortHigh)
+        shortBar := na
+    if close > upper and momentum > 71
+        shortHigh := high
+        shortLow := low
+        shortBar := bar_index
+    if trend2h < 0 and not na(signalHigh) and bar_index >= 59 and target > signalHigh + syminfo.mintick
         strategy.entry("Long", strategy.long, stop = signalHigh + syminfo.mintick)
         strategy.exit("Long SL/TP", from_entry = "Long", stop = signalLow, limit = target)
     else
         strategy.cancel("Long")
+    if trend2h > 0 and not na(shortBar) and bar_index >= 54 and shortTarget < shortLow - syminfo.mintick
+        strategy.entry("Short", strategy.short, stop = shortLow - syminfo.mintick)
+        strategy.exit("Short SL/TP", from_entry = "Short", stop = shortHigh, limit = shortTarget)
+    else
+        strategy.cancel("Short")
 
 plot(basis, "Middle band", color = color.orange)
 plot(upper, "Upper band", color = color.blue)

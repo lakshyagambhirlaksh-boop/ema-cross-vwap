@@ -12,7 +12,7 @@ from uuid import uuid4
 from delta_client import tradeable_product
 from delta_strategy import (
     RESOLUTIONS, SUPERTREND_SECONDS, SUPERTREND_TIMEFRAME, bollinger_long_signal,
-    fetch_candles, rsi_exit, supertrend_bullish,
+    bollinger_short_signal, fetch_candles, rsi_exit, supertrend_bullish,
 )
 
 
@@ -58,6 +58,7 @@ class LiveStrategy:
         self.enabled = bool(self.settings)
         self.last_candle = {}
         self.long_setups = {}
+        self.short_setups = {}
         self.supertrend_cache = {}
         self.errors = {}
         self.close_requests = {}
@@ -92,6 +93,7 @@ class LiveStrategy:
             self.settings = products
             self.last_candle.clear()
             self.long_setups.clear()
+            self.short_setups.clear()
             self.started_at = time.time()
             self.enabled = True
         self.wake.set()
@@ -224,7 +226,8 @@ class LiveStrategy:
     def maker_price_is_safe(self, trade, price):
         stop = Decimal(trade["stop"])
         if trade.get("entry_target"):
-            return stop < price < Decimal(trade["entry_target"])
+            target = Decimal(trade["entry_target"])
+            return stop < price < target if trade["side"] == "buy" else target < price < stop
         return price > stop if trade["side"] == "buy" else price < stop
 
     def finish_maker(self, symbol, trade, filled, fallback):
@@ -494,14 +497,15 @@ class LiveStrategy:
                 return
         seconds, _ = RESOLUTIONS[trade["timeframe"]]
         traded = fetch_candles(self.public, symbol, trade["timeframe"], now)
-        if rsi_exit(traded, seconds, now, size):
+        short_threshold = 25 if trade.get("entry_target") and trade["side"] == "sell" else 20
+        if rsi_exit(traded, seconds, now, size, short_threshold=short_threshold):
             reason = "ema-rsi-"
             with self.lock:
                 self.last_candle[symbol] = (now // seconds - 1) * seconds
             self.start_limit_exit(symbol, trade, size, reason)
             return
 
-    def allows_long(self, symbol, now):
+    def bullish_supertrend(self, symbol, now):
         latest_closed = (now // SUPERTREND_SECONDS - 1) * SUPERTREND_SECONDS
         cached = self.supertrend_cache.get(symbol)
         if cached and cached[0] == latest_closed:
@@ -529,6 +533,8 @@ class LiveStrategy:
                 return
             signal = bollinger_long_signal(closed)
             target = max(candle.high for candle in closed[-60:])
+            short_signal = bollinger_short_signal(closed)
+            short_target = min(candle.low for candle in closed[-55:])
             with self.lock:
                 if not self.enabled or self.started_at != started_at:
                     return
@@ -536,21 +542,51 @@ class LiveStrategy:
                 previous = self.long_setups.get(symbol)
                 if signal or previous:
                     self.long_setups[symbol] = (signal or previous[0], target)
+                previous_short = self.short_setups.pop(symbol, None)
+                if (not short_signal and previous_short and
+                        not any(bar.high > previous_short[0].high for bar in traded
+                                if bar.time > previous_short[0].time)):
+                    short_signal = previous_short[0]
+                if short_signal:
+                    self.short_setups[symbol] = (short_signal, short_target)
         with self.lock:
             setup = self.long_setups.get(symbol)
-        if not setup:
+            short = self.short_setups.get(symbol)
+        if short and now >= short[0].time + 6 * seconds:
+            with self.lock:
+                self.short_setups.pop(symbol, None)
+            short = None
+        if not setup and not short:
             return
-        signal, target = setup
         last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
-        if not Decimal(str(signal.high)) < last < Decimal(str(target)):
+        if short and last > Decimal(str(short[0].high)):
+            with self.lock:
+                self.short_setups.pop(symbol, None)
+            short = None
+        long_ready = setup and Decimal(str(setup[0].high)) < last < Decimal(str(setup[1]))
+        short_ready = short and Decimal(str(short[1])) < last < Decimal(str(short[0].low))
+        if not long_ready and not short_ready:
             return
-        if not self.allows_long(symbol, int(time.time())):
+        bullish = self.bullish_supertrend(symbol, int(time.time()))
+        if not (long_ready if bullish else short_ready):
             return
+        side = "buy" if bullish else "sell"
+        signal, target = setup if bullish else short
+        if not bullish:
+            recent = fetch_candles(self.public, symbol, settings["timeframe"], int(time.time()),
+                                   start=signal.time + seconds)
+            if not recent:
+                return
+            if any(bar.high > signal.high for bar in recent if bar.time > signal.time):
+                with self.lock:
+                    self.short_setups.pop(symbol, None)
+                return
         if int(self.position(settings["id"])["size"]):
             return
-        price = self.maker_quote(symbol, "buy")
+        price = self.maker_quote(symbol, side)
         maker_start = time.time()
-        trade = {**settings, "side": "buy", "stop": str(signal.low), "entry_target": str(target),
+        trade = {**settings, "side": side, "stop": str(signal.low if bullish else signal.high),
+                 "entry_target": str(target),
                  "client_id": strategy_order_id("bb-entry-"),
                  "opened_at": now, "maker": {"deadline": maker_start + MAKER_DEADLINE,
                     "next_check": maker_start + MAKER_INTERVAL, "checks": 0, "run_started": started_at}}
@@ -559,9 +595,11 @@ class LiveStrategy:
         with self.lock:
             if not self.enabled or self.started_at != started_at:
                 return
+            if not bullish and time.time() >= signal.time + 6 * seconds:
+                return
             trade["lots"] = self.settings[symbol]["lots"]
             self.save_trade(symbol, trade)
-            self.long_setups.pop(symbol, None)
+            (self.long_setups if bullish else self.short_setups).pop(symbol, None)
         self.submit_maker(symbol, trade, price)
 
     def process(self, symbol, settings, trade, now, close_request=None):

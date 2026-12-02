@@ -115,10 +115,20 @@ def bollinger_long_signal(closed):
     return None
 
 
-def rsi_exit(traded, seconds, now, position_size):
+def bollinger_short_signal(closed):
+    upper_band, _ = bollinger_bands(closed)
+    if upper_band is None:
+        return None
+    momentum = rsi(closed)
+    if momentum is not None and momentum > 71 and closed[-1].close > upper_band:
+        return closed[-1]
+    return None
+
+
+def rsi_exit(traded, seconds, now, position_size, *, short_threshold=20):
     if not traded or not traded[-1].time <= now < traded[-1].time + seconds:
         return False
     current_rsi = rsi(traded)
     return current_rsi is not None and (
-        (position_size > 0 and current_rsi > 70) or (position_size < 0 and current_rsi <= 20)
+        (position_size > 0 and current_rsi > 71) or (position_size < 0 and current_rsi <= short_threshold)
     )
