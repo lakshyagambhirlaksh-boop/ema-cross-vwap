@@ -140,7 +140,7 @@
     </section>
     <section>
       <label class="options-expiry">Expiry (IST)
-        <select id="options-expiry" disabled><option value="">Loading?</option></select>
+        <select id="options-expiry" disabled><option value="">Loading...</option></select>
       </label>
     </section>
     <section aria-labelledby="positions-heading">
@@ -465,7 +465,7 @@
     const optionsExpiry = document.querySelector("#options-expiry");
     let optionsPending = false;
     let optionsData = {};
-    let listedExpiries = "";
+    let listedExpiries = null;
     let chosenExpiry = null;
     optionsExpiry.addEventListener("change", () => {
       chosenExpiry = optionsExpiry.value;
@@ -491,7 +491,7 @@
         if (!response.ok) throw new Error();
         const data = await response.json();
         optionsData = data.chains;
-        updateOptionsExpiry();
+        if (!data.loading && !data.stale) updateOptionsExpiry();
         if (!listedExpiries && data.stale) optionsExpiry.options[0].textContent = "Unavailable";
       } catch {
         if (!listedExpiries) optionsExpiry.options[0].textContent = "Unavailable";
