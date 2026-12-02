@@ -17,6 +17,7 @@ from options_strategy import RULES, Option, plan_adjustment, plan_entry
 
 MAX_ATTEMPTS = 21
 TERMINAL = {"cancelled", "closed", "rejected"}
+FINAL_PROFIT_RATE = Decimal("0.05")
 logger = logging.getLogger(__name__)
 
 
@@ -157,6 +158,10 @@ class LiveOptions:
             if not plan:
                 return
             cycle = self.plan(asset, cycle, products, plan)
+        elif cycle["phase"] == "final":
+            if self.final_profit_reached(cycle, products):
+                self.queue_unwind(asset, cycle)
+            return
         if cycle["phase"] in ("pending", "unwind"):
             if cycle["orders"] and not cycle["pending"]:
                 row = products.get(cycle["orders"][0]["symbol"])
@@ -165,6 +170,28 @@ class LiveOptions:
             self.execute(asset, cycle, spot)
         elif cycle["phase"] == "blocked":
             raise ValueError("Unwind retries exhausted. Check remaining legs on Delta.")
+
+    def final_profit_reached(self, cycle, products):
+        response = self.private("GET", "/v2/positions/margined")
+        if not response.get("success"):
+            raise ValueError("Could not read Delta positions for the final profit target.")
+        positions = {int(row["product_id"]): row for row in response["result"] if int(row["size"])}
+        combined_pnl = short_premium = Decimal(0)
+        for symbol, holding in cycle["holdings"].items():
+            position = positions.get(holding["product_id"])
+            if position is None or int(position["size"]) != holding["size"]:
+                raise ValueError("Delta position differs from the strategy lots for " + symbol + ".")
+            pnl = decimal_value(position.get("unrealized_pnl"))
+            if pnl is None:
+                raise ValueError("Unrealized P&L is unavailable for " + symbol + ".")
+            combined_pnl += pnl
+            if holding["size"] < 0:
+                price = decimal_value(position.get("entry_price"))
+                multiplier = decimal_value(products.get(symbol, {}).get("contract_value"))
+                if price is None or price <= 0 or multiplier is None or multiplier <= 0:
+                    raise ValueError("Short premium is unavailable for " + symbol + ".")
+                short_premium += price * multiplier * abs(holding["size"])
+        return short_premium > 0 and combined_pnl >= short_premium * FINAL_PROFIT_RATE
 
     def plan(self, asset, cycle, products, plan):
         # Equal lots should also represent equal underlying quantities.
@@ -268,6 +295,9 @@ class LiveOptions:
         if cycle["phase"] == "unwind":
             self.save_cycle(asset, {**cycle, "phase": "blocked"})
             raise ValueError("Unwind retries exhausted. Check remaining legs on Delta.")
+        self.queue_unwind(asset, cycle)
+
+    def queue_unwind(self, asset, cycle):
         holdings = sorted(cycle["holdings"].items(), key=lambda item: item[1]["size"] > 0)
         orders = [{"symbol": symbol, "product_id": position["product_id"], "left": abs(position["size"]),
                    "side": "buy" if position["size"] < 0 else "sell", "reduce_only": True, "attempts": 0}
