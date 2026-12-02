@@ -151,7 +151,7 @@
         <div class="option-chain">
           <h3></h3>
           <p class="option-pair"></p>
-          <label>Expiry <select></select></label>
+          <label>Expiry (IST) <select></select></label>
           <div class="positions-table option-chain-table" tabindex="0">
             <table>
               <thead><tr>
@@ -499,9 +499,12 @@
       if (!view) {
         const element = chainTemplate.content.firstElementChild.cloneNode(true);
         const expiry = element.querySelector("select");
-        view = { element, expiry, rows: element.querySelector("tbody"), signature: "" };
+        view = { element, expiry, rows: element.querySelector("tbody"), signature: "", chosenExpiry: null };
         expiry.setAttribute("aria-label", asset + " expiry");
-        expiry.addEventListener("change", () => renderChain(asset, optionsData[asset]));
+        expiry.addEventListener("change", () => {
+          view.chosenExpiry = expiry.value;
+          renderChain(asset, optionsData[asset]);
+        });
         chainViews.set(asset, view);
         chainContainer.append(element);
       }
@@ -513,12 +516,13 @@
         ? "Daily candidate: " + pair.call + " (" + pair.call_delta + ") and " + pair.put +
           " (" + pair.put_delta + ") ? Delta gap " + pair.delta_gap
         : "No qualifying pair for daily expiry " + data.daily_expiry + ".";
-      const dates = [...new Set(data.rows.map(row => row.expiry))];
+      const dates = [...new Set(data.rows.map(row => row.expiry))].sort();
       if (dates.join(",") !== view.dates) {
-        const previous = view.expiry.value;
-        view.expiry.replaceChildren(...dates.map(date => new Option(date, date)));
-        if (dates.includes(previous)) view.expiry.value = previous;
-        else if (dates.includes(data.daily_expiry)) view.expiry.value = data.daily_expiry;
+        view.expiry.replaceChildren(...dates.map((date, index) =>
+          new Option(index === 0 ? date + " (nearest)" : date, date)));
+        if (!dates.includes(view.chosenExpiry)) view.chosenExpiry = null;
+        if (dates.length) view.expiry.value = view.chosenExpiry ?? dates[0];
+        view.expiry.disabled = !dates.length;
         view.dates = dates.join(",");
       }
       const filtered = data.rows.filter(row => row.expiry === view.expiry.value);
