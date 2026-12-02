@@ -1,4 +1,6 @@
-# Delta Bollinger Bands / RSI Strategy
+# Delta Strategy Dashboard
+
+The futures strategy has been retired from automatic entry. The dashboard still monitors positions and can manage exits for any previously tracked futures positions. The BTC and ETH daily-options rules are implemented in `options_strategy.py`. Live options execution and scheduling are pending.
 
 A local dashboard and Python trading engine for Delta Exchange India futures. The dashboard lists the ten configured perpetuals and any active dated futures returned by Delta India. The engine validates each contract against Delta's product metadata. The dashboard also shows connection status, open positions, and recent order activity. The repository includes a separate TradingView Pine strategy.
 

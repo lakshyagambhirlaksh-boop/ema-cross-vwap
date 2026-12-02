@@ -127,7 +127,7 @@
     <section>
       <h2>Strategy controls</h2>
       <div class="controls">
-        <button type="button" id="start">Start strategy</button>
+        <button type="button" id="start" disabled>Start strategy</button>
         <button type="button" id="stop" disabled>Stop strategy</button>
         <div class="lot-controls">
           <label>Lots per contract
@@ -368,7 +368,7 @@
     let strategyStatusPending = false;
     let strategyActionVersion = 0;
     function showStrategyState(state) {
-      start.disabled = state.running;
+      start.disabled = state.running || state.entry_available === false;
       stop.disabled = !state.running;
       const wasLocked = timeframe.disabled;
       timeframe.disabled = state.running;
@@ -383,7 +383,8 @@
         if (wasLocked) timeframe.value = selectedTimeframe;
         showNextTimeframe();
       }
-      status.textContent = (state.running ? "Running live" : "Entries stopped") +
+      status.textContent = (state.entry_available === false ? "Options setup pending" :
+        state.running ? "Running live" : "Entries stopped") +
         " · " + state.positions + " tracked position(s)";
       const errors = Object.entries(state.errors);
       if (errors.length) status.textContent += " · " + errors.map(([symbol, error]) => symbol + " " + error).join(" · ");

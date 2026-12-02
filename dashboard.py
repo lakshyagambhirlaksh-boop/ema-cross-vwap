@@ -143,7 +143,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"message": "Invalid order. Check the contract, side, and lots."})
             return
         if self.path == "/api/strategy/start":
-            self.start_strategy(data)
+            self.send_json(409, {"message": "Options trading is pending setup. Futures entries are disabled."})
             return
         if self.path == "/api/positions/close":
             self.request_position_close(data)
@@ -153,12 +153,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if type(lots) is not int or not 1 <= lots <= 2_147_483_647:
                 self.send_json(400, {"message": "Enter a valid whole number of lots."})
                 return
-            try:
-                applied = STRATEGY.update_lots(lots)
-            except OSError:
-                self.send_json(503, {"message": "Could not save the live lot size."})
-            else:
-                self.send_json(200, {"applied": applied})
+            self.send_json(200, {"applied": False})
             return
         try:
             order = order_payload(data)
@@ -196,25 +191,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         STRATEGY.request_close(symbol, product_id, size, entry)
         self.send_json(202, {"message": "Close requested. The position stays open until the limit fills."})
-
-    def start_strategy(self, data):
-        if not isinstance(data, dict):
-            self.send_json(400, {"message": "Invalid strategy settings."})
-            return
-        contracts, timeframe, lots = (data.get(field) for field in ("contracts", "timeframe", "lots"))
-        if (not isinstance(contracts, list) or not contracts
-                or not all(valid_contract_symbol(symbol) for symbol in contracts)
-                or not isinstance(timeframe, str) or timeframe not in RESOLUTIONS
-                or type(lots) is not int or not 1 <= lots <= 2_147_483_647):
-            self.send_json(400, {"message": "Check the selected contracts, timeframe, and lots."})
-            return
-        try:
-            STRATEGY.call("GET", "/v2/positions/margined")
-            STRATEGY.start(dict.fromkeys(contracts), timeframe, lots)
-        except (OSError, ValueError, KeyError, ArithmeticError) as error:
-            self.send_json(409, {"message": str(error)})
-            return
-        self.send_json(200, STRATEGY.status())
 
     def send_json(self, status, data, origin=None):
         body = json.dumps(data).encode()

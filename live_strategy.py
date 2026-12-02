@@ -9,11 +9,7 @@ from threading import Event, Lock, Thread
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from delta_client import tradeable_product
-from delta_strategy import (
-    RESOLUTIONS, SUPERTREND_SECONDS, SUPERTREND_TIMEFRAME, bollinger_long_signal,
-    bollinger_short_signal, fetch_candles, rsi_exit, supertrend_bullish,
-)
+from delta_strategy import RESOLUTIONS, fetch_candles, rsi_exit
 
 
 logger = logging.getLogger(__name__)
@@ -54,49 +50,14 @@ class LiveStrategy:
         self.run_config = journal.with_suffix(".run.json")
         self.lock = Lock()
         self.wake = Event()
-        self.settings = json.loads(self.run_config.read_text()) if self.run_config.exists() else {}
-        self.enabled = bool(self.settings)
-        self.last_candle = {}
-        self.long_setups = {}
-        self.short_setups = {}
-        self.supertrend_cache = {}
+        self.enabled = False
         self.errors = {}
         self.close_requests = {}
         self.trades = json.loads(journal.read_text()) if journal.exists() else {}
-        self.started_at = time.time() if self.enabled else 0
+        self.started_at = 0
 
     def launch(self):
         Thread(target=self.run, daemon=True, name="delta-strategy").start()
-
-    def start(self, contracts, timeframe, lots):
-        symbols = tuple(contracts)
-        if not symbols:
-            raise ValueError("Select at least one contract.")
-        with self.lock:
-            if self.enabled:
-                raise ValueError("Stop new entries before changing strategy settings.")
-
-        def check_product(symbol):
-            product = tradeable_product(self.public, symbol)
-            tick = Decimal(str(product["tick_size"]))
-            if not tick.is_finite() or tick <= 0:
-                raise ValueError("Invalid Delta tick size for " + symbol)
-            return symbol, {"id": int(product["id"]), "tick": str(tick),
-                            "timeframe": timeframe, "lots": lots}
-
-        with ThreadPoolExecutor(max_workers=min(5, len(symbols))) as pool:
-            products = dict(pool.map(check_product, symbols))
-        with self.lock:
-            if self.enabled:
-                raise ValueError("Stop new entries before changing strategy settings.")
-            write_state(self.run_config, products)
-            self.settings = products
-            self.last_candle.clear()
-            self.long_setups.clear()
-            self.short_setups.clear()
-            self.started_at = time.time()
-            self.enabled = True
-        self.wake.set()
 
     def stop(self):
         with self.lock:
@@ -135,23 +96,10 @@ class LiveStrategy:
                      "lots": abs(size)}
         self.start_limit_exit(symbol, {**trade, "filled": True}, size, "ema-manual-close-")
 
-    def update_lots(self, lots):
-        with self.lock:
-            if not self.enabled:
-                return False
-            settings = {symbol: {**product, "lots": lots}
-                        for symbol, product in self.settings.items()}
-            write_state(self.run_config, settings)
-            self.settings = settings
-        self.wake.set()
-        return True
-
     def status(self):
         with self.lock:
-            settings = next(iter(self.settings.values()), {})
-            return {"running": self.enabled, "positions": len(self.trades),
-                    "errors": dict(self.errors),
-                    "timeframe": settings.get("timeframe") if self.enabled else None}
+            return {"running": False, "positions": len(self.trades), "errors": dict(self.errors),
+                    "timeframe": None, "entry_available": False}
 
     def save_trade(self, symbol, trade):
         # Called with the lock held. Persist before sending an entry.
@@ -509,118 +457,15 @@ class LiveStrategy:
         short_threshold = 25 if trade.get("entry_target") and trade["side"] == "sell" else 20
         if rsi_exit(traded, seconds, now, size, short_threshold=short_threshold):
             reason = "ema-rsi-"
-            with self.lock:
-                self.last_candle[symbol] = (now // seconds - 1) * seconds
             self.start_limit_exit(symbol, trade, size, reason)
             return
 
-    def bullish_supertrend(self, symbol, now):
-        latest_closed = (now // SUPERTREND_SECONDS - 1) * SUPERTREND_SECONDS
-        cached = self.supertrend_cache.get(symbol)
-        if cached and cached[0] == latest_closed:
-            return cached[1]
-        candles = fetch_candles(self.public, symbol, SUPERTREND_TIMEFRAME, now)
-        closed = [candle for candle in candles if candle.time <= latest_closed]
-        if len(closed) < 10 or closed[-1].time != latest_closed:
-            raise ValueError("Waiting for completed 2-hour Supertrend data.")
-        bullish = supertrend_bullish(closed)
-        self.supertrend_cache[symbol] = (latest_closed, bullish)
-        return bullish
-
-    def scan(self, symbol, settings, now):
-        seconds, _ = RESOLUTIONS[settings["timeframe"]]
-        expected = (now // seconds - 1) * seconds
-        with self.lock:
-            started_at = self.started_at
-            needs_candles = self.last_candle.get(symbol) != expected
-        if expected + seconds <= started_at:
-            return
-        if needs_candles:
-            traded = fetch_candles(self.public, symbol, settings["timeframe"], now)
-            closed = [candle for candle in traded if candle.time + seconds <= now]
-            if len(closed) < 55 or closed[-1].time != expected:
-                return
-            signal = bollinger_long_signal(closed)
-            target = max(candle.high for candle in closed[-55:])
-            target_30 = max(candle.high for candle in closed[-30:])
-            short_signal = bollinger_short_signal(closed)
-            short_target = min(candle.low for candle in closed[-55:])
-            short_target_30 = min(candle.low for candle in closed[-30:])
-            with self.lock:
-                if not self.enabled or self.started_at != started_at:
-                    return
-                self.last_candle[symbol] = expected
-                previous = self.long_setups.get(symbol)
-                if signal or previous:
-                    self.long_setups[symbol] = (signal or previous[0], target, target_30)
-                previous_short = self.short_setups.pop(symbol, None)
-                if (not short_signal and previous_short and
-                        not any(bar.high > previous_short[0].high for bar in traded
-                                if bar.time > previous_short[0].time)):
-                    short_signal = previous_short[0]
-                if short_signal:
-                    self.short_setups[symbol] = (short_signal, short_target, short_target_30)
-        with self.lock:
-            setup = self.long_setups.get(symbol)
-            short = self.short_setups.get(symbol)
-        if short and now >= short[0].time + 6 * seconds:
-            with self.lock:
-                self.short_setups.pop(symbol, None)
-            short = None
-        if not setup and not short:
-            return
-        last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
-        if short and last > Decimal(str(short[0].high)):
-            with self.lock:
-                self.short_setups.pop(symbol, None)
-            short = None
-        long_ready = setup and Decimal(str(setup[0].high)) < last < Decimal(str(setup[1]))
-        short_ready = short and Decimal(str(short[1])) < last < Decimal(str(short[0].low))
-        if not long_ready and not short_ready:
-            return
-        bullish = self.bullish_supertrend(symbol, int(time.time()))
-        if not (long_ready if bullish else short_ready):
-            return
-        side = "buy" if bullish else "sell"
-        signal, target, target_30 = setup if bullish else short
-        if not bullish:
-            recent = fetch_candles(self.public, symbol, settings["timeframe"], int(time.time()),
-                                   start=signal.time + seconds)
-            if not recent:
-                return
-            if any(bar.high > signal.high for bar in recent if bar.time > signal.time):
-                with self.lock:
-                    self.short_setups.pop(symbol, None)
-                return
-        if int(self.position(settings["id"])["size"]):
-            return
-        price = self.maker_quote(symbol, side)
-        maker_start = time.time()
-        trade = {**settings, "side": side, "stop": str(signal.low if bullish else signal.high),
-                 "entry_target": str(target), "target_30": str(target_30),
-                 "client_id": strategy_order_id("bb-entry-"),
-                 "opened_at": now, "maker": {"deadline": maker_start + MAKER_DEADLINE,
-                    "next_check": maker_start + MAKER_INTERVAL, "checks": 0, "run_started": started_at}}
-        if not self.maker_price_is_safe(trade, last) or not self.maker_price_is_safe(trade, price):
-            return
-        with self.lock:
-            if not self.enabled or self.started_at != started_at:
-                return
-            if not bullish and time.time() >= signal.time + 6 * seconds:
-                return
-            trade["lots"] = self.settings[symbol]["lots"]
-            self.save_trade(symbol, trade)
-            (self.long_setups if bullish else self.short_setups).pop(symbol, None)
-        self.submit_maker(symbol, trade, price)
-
-    def process(self, symbol, settings, trade, now, close_request=None):
+    def process(self, symbol, trade, now, close_request=None):
         try:
             if close_request:
                 self.close_requested_position(symbol, trade, close_request)
             elif trade:
                 self.manage(symbol, trade, now)
-            elif settings:
-                self.scan(symbol, settings, now)
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as error:
             with self.lock:
                 message = str(error)
@@ -637,12 +482,12 @@ class LiveStrategy:
                 started = time.monotonic()
                 now = int(time.time())
                 with self.lock:
-                    settings = dict(self.settings) if self.enabled else {}
                     trades = dict(self.trades)
                     requests, self.close_requests = self.close_requests, {}
-                jobs = [pool.submit(self.process, symbol, settings.get(symbol), trades.get(symbol), now,
+                tracked_symbols = trades.keys() - requests.keys()
+                jobs = [pool.submit(self.process, symbol, trades.get(symbol), now,
                                     requests.get(symbol))
-                        for symbol in settings.keys() | trades.keys() | requests.keys()]
+                        for symbol in (*requests, *tracked_symbols)]
                 for job in jobs:
                     job.result()
                 self.wake.wait(max(0, 1 - (time.monotonic() - started)))
