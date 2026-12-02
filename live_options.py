@@ -181,15 +181,17 @@ class LiveOptions:
             position = positions.get(holding["product_id"])
             if position is None or int(position["size"]) != holding["size"]:
                 raise ValueError("Delta position differs from the strategy lots for " + symbol + ".")
-            pnl = decimal_value(position.get("unrealized_pnl"))
-            if pnl is None:
-                raise ValueError("Unrealized P&L is unavailable for " + symbol + ".")
-            combined_pnl += pnl
+            product = products.get(symbol, {})
+            price = decimal_value(position.get("entry_price"))
+            multiplier = decimal_value(product.get("contract_value"))
+            quote_side = "ask" if holding["size"] < 0 else "bid"
+            close_price = decimal_value(product.get(quote_side))
+            if price is None or price <= 0 or multiplier is None or multiplier <= 0:
+                raise ValueError("Entry premium or contract size is unavailable for " + symbol + ".")
+            if close_price is None or close_price <= 0:
+                raise ValueError(f"Delta {quote_side} is unavailable for {symbol}.")
+            combined_pnl += (close_price - price) * multiplier * holding["size"]
             if holding["size"] < 0:
-                price = decimal_value(position.get("entry_price"))
-                multiplier = decimal_value(products.get(symbol, {}).get("contract_value"))
-                if price is None or price <= 0 or multiplier is None or multiplier <= 0:
-                    raise ValueError("Short premium is unavailable for " + symbol + ".")
                 short_premium += price * multiplier * abs(holding["size"])
         return short_premium > 0 and combined_pnl >= short_premium * FINAL_PROFIT_RATE
 
