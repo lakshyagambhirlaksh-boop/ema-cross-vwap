@@ -19,8 +19,9 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 - The bot checks the last traded price for a break above the signal high. The setup can carry into later candles, and a newer qualifying signal replaces it.
 - A breakout can open a long only when Supertrend (ATR length 10, multiplier 3) is bullish on the latest completed 2-hour candle.
 - A short setup starts when a candle closes above the upper Bollinger Band with RSI(14) above 71. Within the next five candles, a break below the signal low can trigger entry if the last completed 2-hour Supertrend is bearish. A break above the signal high invalidates the setup. The stop is the signal high and the target is the lowest low of the last 55 completed candles at entry.
+- If the 55-candle target is more than 1.2% from the entry fill, the bot uses the highest high for a long or the lowest low for a short from the last 30 completed candles saved at the entry trigger.
 - Entries start with a post-only limit order at the best bid or ask. The bot checks every two seconds and reprices up to nine times. After about 19 seconds it may use a market order if the maker order has no fills and cancellation is confirmed. If a maker order partially fills, the bot cancels the rest and protects the filled lots. Exchange latency can extend the wait.
-- The stop is the signal candle low. The target is the highest high of the last 60 completed candles at the entry trigger.
+- The long stop is the signal candle low. The long target starts at the highest high of the last 55 completed candles at the entry trigger.
 - Running-candle RSI triggers a long exit above 71 or a Bollinger Bands short exit at 25 or lower. Legacy short positions retain the 20-or-lower exit.
 - For new positions, the bot stores the stop and target locally and monitors Delta's last traded price. Bot-triggered exits use reduce-only post-only limit orders. The bot checks and reprices the order every two seconds for up to 20 seconds, then leaves the limit resting and continues checking it. The position stays open until the exit fills. This requires the bot and its Delta connection to stay online.
 

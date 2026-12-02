@@ -11,13 +11,15 @@ confirmedTrendDirection() =>
     [_, direction] = ta.supertrend(3.0, 10)
     direction[1]
 float trend2h = request.security(syminfo.tickerid, "120", confirmedTrendDirection(), lookahead = barmerge.lookahead_on)
-float target = ta.highest(high, 60)
+float longTarget55 = ta.highest(high, 55)
+float longTarget30 = ta.highest(high, 30)
 var float signalHigh = na
 var float signalLow = na
 var float shortHigh = na
 var float shortLow = na
 var int shortBar = na
-float shortTarget = ta.lowest(low, 55)
+float shortTarget55 = ta.lowest(low, 55)
+float shortTarget30 = ta.lowest(low, 30)
 
 if strategy.position_size != 0
     signalHigh := na
@@ -37,13 +39,17 @@ else if barstate.isconfirmed
         shortHigh := high
         shortLow := low
         shortBar := bar_index
-    if trend2h < 0 and not na(signalHigh) and bar_index >= 59 and target > signalHigh + syminfo.mintick
-        strategy.entry("Long", strategy.long, stop = signalHigh + syminfo.mintick)
-        strategy.exit("Long SL/TP", from_entry = "Long", stop = signalLow, limit = target)
+    float longEntry = signalHigh + syminfo.mintick
+    float longTarget = longTarget55 - longEntry > longEntry * 0.012 ? longTarget30 : longTarget55
+    if trend2h < 0 and not na(signalHigh) and bar_index >= 54 and longTarget > longEntry
+        strategy.entry("Long", strategy.long, stop = longEntry)
+        strategy.exit("Long SL/TP", from_entry = "Long", stop = signalLow, limit = longTarget)
     else
         strategy.cancel("Long")
-    if trend2h > 0 and not na(shortBar) and bar_index >= 54 and shortTarget < shortLow - syminfo.mintick
-        strategy.entry("Short", strategy.short, stop = shortLow - syminfo.mintick)
+    float shortEntry = shortLow - syminfo.mintick
+    float shortTarget = shortEntry - shortTarget55 > shortEntry * 0.012 ? shortTarget30 : shortTarget55
+    if trend2h > 0 and not na(shortBar) and bar_index >= 54 and shortTarget < shortEntry
+        strategy.entry("Short", strategy.short, stop = shortEntry)
         strategy.exit("Short SL/TP", from_entry = "Short", stop = shortHigh, limit = shortTarget)
     else
         strategy.cancel("Short")

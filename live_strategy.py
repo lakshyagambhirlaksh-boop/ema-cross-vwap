@@ -223,10 +223,19 @@ class LiveStrategy:
     def maker_running(self, trade):
         return self.enabled and self.started_at == trade["maker"]["run_started"]
 
+    @staticmethod
+    def entry_target_for_price(trade, price):
+        target = Decimal(trade["entry_target"])
+        alternate = trade.get("target_30")
+        distance = target - price if trade["side"] == "buy" else price - target
+        if alternate is not None and distance > price * Decimal("0.012"):
+            return Decimal(alternate)
+        return target
+
     def maker_price_is_safe(self, trade, price):
         stop = Decimal(trade["stop"])
         if trade.get("entry_target"):
-            target = Decimal(trade["entry_target"])
+            target = self.entry_target_for_price(trade, price)
             return stop < price < target if trade["side"] == "buy" else target < price < stop
         return price > stop if trade["side"] == "buy" else price < stop
 
@@ -358,7 +367,7 @@ class LiveStrategy:
         target = ((entry + direction * Decimal("1.5") * risk) / tick).quantize(
             Decimal("1"), rounding=ROUND_HALF_UP) * tick
         if trade.get("entry_target"):
-            target = Decimal(trade["entry_target"])
+            target = self.entry_target_for_price(trade, entry)
         if risk <= 0 or direction * (target - entry) <= 0 or target <= 0:
             raise ValueError("Fill was outside the valid stop range.")
         with self.lock:
@@ -529,26 +538,28 @@ class LiveStrategy:
         if needs_candles:
             traded = fetch_candles(self.public, symbol, settings["timeframe"], now)
             closed = [candle for candle in traded if candle.time + seconds <= now]
-            if len(closed) < 60 or closed[-1].time != expected:
+            if len(closed) < 55 or closed[-1].time != expected:
                 return
             signal = bollinger_long_signal(closed)
-            target = max(candle.high for candle in closed[-60:])
+            target = max(candle.high for candle in closed[-55:])
+            target_30 = max(candle.high for candle in closed[-30:])
             short_signal = bollinger_short_signal(closed)
             short_target = min(candle.low for candle in closed[-55:])
+            short_target_30 = min(candle.low for candle in closed[-30:])
             with self.lock:
                 if not self.enabled or self.started_at != started_at:
                     return
                 self.last_candle[symbol] = expected
                 previous = self.long_setups.get(symbol)
                 if signal or previous:
-                    self.long_setups[symbol] = (signal or previous[0], target)
+                    self.long_setups[symbol] = (signal or previous[0], target, target_30)
                 previous_short = self.short_setups.pop(symbol, None)
                 if (not short_signal and previous_short and
                         not any(bar.high > previous_short[0].high for bar in traded
                                 if bar.time > previous_short[0].time)):
                     short_signal = previous_short[0]
                 if short_signal:
-                    self.short_setups[symbol] = (short_signal, short_target)
+                    self.short_setups[symbol] = (short_signal, short_target, short_target_30)
         with self.lock:
             setup = self.long_setups.get(symbol)
             short = self.short_setups.get(symbol)
@@ -571,7 +582,7 @@ class LiveStrategy:
         if not (long_ready if bullish else short_ready):
             return
         side = "buy" if bullish else "sell"
-        signal, target = setup if bullish else short
+        signal, target, target_30 = setup if bullish else short
         if not bullish:
             recent = fetch_candles(self.public, symbol, settings["timeframe"], int(time.time()),
                                    start=signal.time + seconds)
@@ -586,11 +597,11 @@ class LiveStrategy:
         price = self.maker_quote(symbol, side)
         maker_start = time.time()
         trade = {**settings, "side": side, "stop": str(signal.low if bullish else signal.high),
-                 "entry_target": str(target),
+                 "entry_target": str(target), "target_30": str(target_30),
                  "client_id": strategy_order_id("bb-entry-"),
                  "opened_at": now, "maker": {"deadline": maker_start + MAKER_DEADLINE,
                     "next_check": maker_start + MAKER_INTERVAL, "checks": 0, "run_started": started_at}}
-        if not self.maker_price_is_safe(trade, price):
+        if not self.maker_price_is_safe(trade, last) or not self.maker_price_is_safe(trade, price):
             return
         with self.lock:
             if not self.enabled or self.started_at != started_at:
