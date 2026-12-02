@@ -477,19 +477,7 @@
           response = await fetch(positionsUrl, { cache: "no-store" });
         }
         if (!response.ok) throw new Error();
-        let data = await response.json();
-        if (positionsUrl === "/api/positions" && location.port === "18768" && !data.includes_stop_loss) {
-          const readOnlyUrl = "http://127.0.0.1:18769/api/positions";
-          try {
-            const updated = await fetch(readOnlyUrl, { cache: "no-store" });
-            if (updated.ok) {
-              data = await updated.json();
-              positionsUrl = readOnlyUrl;
-            }
-          } catch {
-            // The main dashboard still supplies positions if the protective-order feed is down.
-          }
-        }
+        const data = await response.json();
         const { positions } = data;
         const rows = document.createDocumentFragment();
         for (const position of positions) {
