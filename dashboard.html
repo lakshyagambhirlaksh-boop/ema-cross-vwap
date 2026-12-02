@@ -85,21 +85,12 @@
     .positions-table { overflow-x: auto; }
     .positions-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     .positions-table th, .positions-table td { padding: .5rem; text-align: left; border-bottom: 1px solid #2d4055; }
-    .indicator-tables {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-      gap: .75rem;
-      align-items: start;
-    }
-    .indicator-tables .positions-table { border: 1px solid #2d4055; border-radius: .4rem; }
-    .indicator-tables table { table-layout: fixed; font-size: .75rem; line-height: 1.3; }
-    .indicator-tables th, .indicator-tables td { padding: .3rem .25rem; }
-    .indicator-tables thead { background: #1d2e40; }
-    .indicator-tables th:nth-child(1) { width: 24%; }
-    .indicator-tables th:nth-child(2) { width: 14%; }
-    .indicator-tables th:nth-child(3), .indicator-tables th:nth-child(4) { width: 22%; }
-    .indicator-tables td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .indicator-tables td:last-child { white-space: pre; }
+    .option-chain + .option-chain { margin-top: 1.5rem; }
+    .option-chain h3 { margin-bottom: .35rem; }
+    .option-chain label { display: inline-grid; margin-bottom: .6rem; }
+    .option-chain-table { max-height: 22rem; overflow: auto; }
+    .option-chain-table th, .option-chain-table td { white-space: nowrap; font-size: .8rem; }
+    .option-chain-table thead { position: sticky; top: 0; background: #1d2e40; }
   </style>
 </head>
 <body>
@@ -130,7 +121,7 @@
         <button type="button" id="start" disabled>Start strategy</button>
         <button type="button" id="stop" disabled>Stop strategy</button>
         <div class="lot-controls">
-          <label>Lots per contract
+          <label>Lots per leg
             <input id="quantity" name="quantity" form="contract-form" type="number" min="1" step="1" value="1" required>
           </label>
           <button type="submit" form="contract-form">Save contract selection</button>
@@ -146,55 +137,34 @@
           <legend>Contracts</legend>
           <label class="all-contracts"><input type="checkbox" id="all-contracts" checked> Select all</label>
           <div class="contracts">
-            <label><input type="checkbox" name="contract" value="BTCUSD" checked> BTCUSD</label>
-            <label><input type="checkbox" name="contract" value="ETHUSD" checked> ETHUSD</label>
-            <label><input type="checkbox" name="contract" value="SOLUSD" checked> SOLUSD</label>
-            <label><input type="checkbox" name="contract" value="XRPUSD" checked> XRPUSD</label>
-            <label><input type="checkbox" name="contract" value="XAUTUSD" checked> XAUTUSD</label>
-            <label><input type="checkbox" name="contract" value="DOGEUSD" checked> DOGEUSD</label>
-            <label><input type="checkbox" name="contract" value="SNDKBUSD" checked> SNDKBUSD</label>
-            <label><input type="checkbox" name="contract" value="LTCUSD" checked> LTCUSD</label>
-            <label><input type="checkbox" name="contract" value="SLVONUSD" checked> SLVONUSD</label>
-            <label><input type="checkbox" name="contract" value="OILUSD" checked> OILUSD</label>
-            <label><input type="checkbox" name="contract" value="EVAAUSD" checked> EVAAUSD</label>
-            <label><input type="checkbox" name="contract" value="PIEVERSEUSD" checked> PIEVERSEUSD</label>
-            <label><input type="checkbox" name="contract" value="BLESSUSD" checked> BLESSUSD</label>
-            <label><input type="checkbox" name="contract" value="AKEUSD" checked> AKEUSD</label>
-            <label><input type="checkbox" name="contract" value="SKYAIUSD" checked> SKYAIUSD</label>
-            <label><input type="checkbox" name="contract" value="VVVUSD" checked> VVVUSD</label>
-            <label><input type="checkbox" name="contract" value="ZECUSD" checked> ZECUSD</label>
-            <label><input type="checkbox" name="contract" value="ARIAUSD" checked> ARIAUSD</label>
-            <label><input type="checkbox" name="contract" value="UNIUSD" checked> UNIUSD</label>
-            <label><input type="checkbox" name="contract" value="MMTUSD" checked> MMTUSD</label>
+            <label><input type="checkbox" name="contract" value="BTC" checked> BTC</label>
+            <label><input type="checkbox" name="contract" value="ETH" checked> Ethereum (ETH)</label>
           </div>
         </fieldset>
       </form>
     </section>
-    <section aria-labelledby="indicators-heading">
-      <h2 id="indicators-heading">Strategy contracts</h2>
-      <p id="indicators-status" role="status">Loading indicator values…</p>
-      <div class="indicator-tables">
-        <div class="positions-table">
-        <table aria-label="First group of strategy contracts">
-          <thead><tr>
-            <th scope="col">Contract</th>
-            <th scope="col">RSI</th><th scope="col">Upper Band</th><th scope="col">Lower Band</th>
-            <th scope="col" title="Candle open time in India Standard Time">Time (IST)</th>
-          </tr></thead>
-          <tbody id="indicators-left"></tbody>
-        </table>
+    <section aria-labelledby="chains-heading">
+      <h2 id="chains-heading">Delta options chains</h2>
+      <p id="chains-status" role="status">Loading options from Delta?</p>
+      <div id="option-chains"></div>
+      <template id="option-chain-template">
+        <div class="option-chain">
+          <h3></h3>
+          <p class="option-pair"></p>
+          <label>Expiry <select></select></label>
+          <div class="positions-table option-chain-table" tabindex="0">
+            <table>
+              <thead><tr>
+                <th scope="col">Contract</th><th scope="col">Strike</th><th scope="col">Delta</th>
+                <th scope="col">Bid</th><th scope="col">Ask</th><th scope="col">Mark</th>
+                <th scope="col">IV</th><th scope="col">Open interest</th><th scope="col">Volume</th>
+                <th scope="col">Gamma</th><th scope="col">Theta</th><th scope="col">Vega</th>
+              </tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
         </div>
-        <div class="positions-table">
-        <table aria-label="Second group of strategy contracts">
-          <thead><tr>
-            <th scope="col">Contract</th>
-            <th scope="col">RSI</th><th scope="col">Upper Band</th><th scope="col">Lower Band</th>
-            <th scope="col" title="Candle open time in India Standard Time">Time (IST)</th>
-          </tr></thead>
-          <tbody id="indicators-right"></tbody>
-        </table>
-        </div>
-      </div>
+      </template>
     </section>
     <section aria-labelledby="positions-heading">
       <h2 id="positions-heading">Open positions</h2>
@@ -295,7 +265,7 @@
       refreshPublicIp();
       refreshDeltaStatus();
       refreshMarketData();
-      refreshIndicators();
+      refreshOptions();
       refreshPositions();
       refreshActivity();
     }
@@ -453,7 +423,7 @@
       }
     });
     stop.addEventListener("click", () => controlStrategy("stop"));
-    const contractSettingsKey = "delta-strategy-contracts";
+    const contractSettingsKey = "delta-options-contracts";
     const quantity = document.querySelector("#quantity");
     let savedContracts = [];
     function showSavedContracts(count, lots) {
@@ -464,7 +434,7 @@
     try {
       const saved = JSON.parse(localStorage.getItem(contractSettingsKey) || "null");
       if (saved && Array.isArray(saved.contracts)) {
-        savedContracts = [...new Set(saved.contracts.map(symbol => symbol === "BNBUSD" ? "SNDKBUSD" : symbol))];
+        savedContracts = [...new Set(saved.contracts.filter(symbol => symbol === "BTC" || symbol === "ETH"))];
         for (const input of contractInputs) input.checked = savedContracts.includes(input.value);
         updateContractSelection();
         if (Number.isSafeInteger(saved.lots) && saved.lots > 0) {
@@ -475,30 +445,6 @@
     } catch {
       contractStatus.textContent = "Saved selection is unavailable.";
     }
-    async function loadDatedFutures() {
-      try {
-        const response = await fetch("/api/contracts", { cache: "no-store" });
-        if (!response.ok) return;
-        const { dated_futures } = await response.json();
-        for (const symbol of dated_futures) {
-          if (contractInputs.some(input => input.value === symbol)) continue;
-          const label = document.createElement("label");
-          const input = document.createElement("input");
-          input.type = "checkbox";
-          input.name = "contract";
-          input.value = symbol;
-          input.checked = allContracts.checked || savedContracts.includes(symbol);
-          label.append(input, " " + symbol);
-          contractsGrid.append(label);
-          contractInputs.push(input);
-        }
-        updateContractSelection();
-      } catch {
-        // The configured perpetuals are still available.
-      }
-    }
-    loadDatedFutures();
-
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const fields = new FormData(form);
@@ -539,61 +485,75 @@
         if (saveButton) saveButton.disabled = false;
       }
     });
-    const indicatorsStatus = document.querySelector("#indicators-status");
-    const indicatorTables = [document.querySelector("#indicators-left"), document.querySelector("#indicators-right")];
-    const indicatorPrice = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 8 });
-    const indicatorRsi = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const indicatorDate = new Intl.DateTimeFormat("en-IN", {
-      timeZone: "Asia/Kolkata", day: "numeric", month: "short"
+    const chainStatus = document.querySelector("#chains-status");
+    const chainContainer = document.querySelector("#option-chains");
+    const chainTemplate = document.querySelector("#option-chain-template");
+    const chainViews = new Map();
+    const optionTime = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", second: "2-digit"
     });
-    const indicatorTime = new Intl.DateTimeFormat("en-IN", {
-      timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit"
-    });
-    let indicatorsPending = false;
-    let lastIndicators = "";
-    async function refreshIndicators() {
-      if (indicatorsPending) return;
-      indicatorsPending = true;
+    let optionsPending = false;
+    let optionsData = {};
+    function renderChain(asset, data) {
+      let view = chainViews.get(asset);
+      if (!view) {
+        const element = chainTemplate.content.firstElementChild.cloneNode(true);
+        const expiry = element.querySelector("select");
+        view = { element, expiry, rows: element.querySelector("tbody"), signature: "" };
+        expiry.setAttribute("aria-label", asset + " expiry");
+        expiry.addEventListener("change", () => renderChain(asset, optionsData[asset]));
+        chainViews.set(asset, view);
+        chainContainer.append(element);
+      }
+      const name = asset === "BTC" ? "BTC" : "Ethereum (ETH)";
+      view.element.querySelector("h3").textContent = name + (data.spot ? " ? Spot $" + data.spot : "");
+      view.element.querySelector("table").setAttribute("aria-label", name + " option quotes");
+      const pair = data.pair;
+      view.element.querySelector(".option-pair").textContent = pair
+        ? "Daily candidate: " + pair.call + " (" + pair.call_delta + ") and " + pair.put +
+          " (" + pair.put_delta + ") ? Delta gap " + pair.delta_gap
+        : "No qualifying pair for daily expiry " + data.daily_expiry + ".";
+      const dates = [...new Set(data.rows.map(row => row.expiry))];
+      if (dates.join(",") !== view.dates) {
+        const previous = view.expiry.value;
+        view.expiry.replaceChildren(...dates.map(date => new Option(date, date)));
+        if (dates.includes(previous)) view.expiry.value = previous;
+        else if (dates.includes(data.daily_expiry)) view.expiry.value = data.daily_expiry;
+        view.dates = dates.join(",");
+      }
+      const filtered = data.rows.filter(row => row.expiry === view.expiry.value);
+      const signature = JSON.stringify(filtered);
+      if (signature === view.signature) return;
+      const rows = document.createDocumentFragment();
+      for (const row of filtered) {
+        const tr = document.createElement("tr");
+        const iv = row.iv == null || !Number.isFinite(Number(row.iv)) ? null : (100 * Number(row.iv)).toFixed(2) + "%";
+        for (const value of [row.symbol, row.strike, row.delta, row.bid, row.ask, row.mark, iv,
+          row.oi, row.volume, row.gamma, row.theta, row.vega]) {
+          tr.insertCell().textContent = value ?? "?";
+        }
+        rows.append(tr);
+      }
+      view.rows.replaceChildren(rows);
+      view.signature = signature;
+    }
+    async function refreshOptions() {
+      if (optionsPending) return;
+      optionsPending = true;
       try {
-        const search = new URLSearchParams({ timeframe: selectedTimeframe });
-        const response = await fetch("/api/indicators?" + search, { cache: "no-store" });
+        const response = await fetch("/api/options-chain", { cache: "no-store" });
         if (!response.ok) throw new Error();
         const data = await response.json();
-        const signature = JSON.stringify(data.rows);
-        if (signature !== lastIndicators) {
-          const groups = indicatorTables.map(() => document.createDocumentFragment());
-          const midpoint = Math.ceil(data.rows.length / 2);
-          for (const [index, item] of data.rows.entries()) {
-            const row = document.createElement("tr");
-            const values = [
-              item.contract,
-              item.rsi == null ? "—" : indicatorRsi.format(item.rsi),
-              item.upper_band == null ? "—" : indicatorPrice.format(item.upper_band),
-              item.lower_band == null ? "—" : indicatorPrice.format(item.lower_band),
-              item.candle_time == null ? "—\n " :
-                indicatorDate.format(item.candle_time * 1000) + "\n" + indicatorTime.format(item.candle_time * 1000)
-            ];
-            for (const value of values) {
-              const cell = row.insertCell();
-              cell.textContent = value;
-              cell.title = value.trim().replace("\n", " ");
-            }
-            groups[index < midpoint ? 0 : 1].append(row);
-          }
-          indicatorTables.forEach((table, index) => table.replaceChildren(groups[index]));
-          lastIndicators = signature;
-        }
-        const loaded = data.rows.filter(row => row.candle_time != null).length;
-        indicatorsStatus.textContent = data.timeframe + (loaded < data.rows.length && data.loading
-          ? " · Loaded " + loaded + " of " + data.rows.length + " contracts"
-          : " · Latest available Delta candle");
-        if (data.unavailable) {
-          indicatorsStatus.textContent += " · " + data.unavailable + " delayed or unavailable";
-        }
+        optionsData = data.chains;
+        for (const [asset, chain] of Object.entries(optionsData)) renderChain(asset, chain);
+        chainStatus.textContent = data.stale ? (data.updated_at
+          ? "Delta quotes delayed. Showing the last available data." : "Delta quotes unavailable. Retrying…") :
+          data.loading ? "Loading options from Delta?" :
+          "Last refreshed at " + optionTime.format(new Date(data.updated_at)) + " IST";
       } catch {
-        indicatorsStatus.textContent = "Could not refresh indicator values.";
+        chainStatus.textContent = "Could not refresh Delta options data.";
       } finally {
-        indicatorsPending = false;
+        optionsPending = false;
       }
     }
 

@@ -7,7 +7,7 @@ import runpy
 import socket
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,13 +18,14 @@ from urllib.error import URLError
 from uuid import uuid4
 
 from delta_strategy import (
-    RESOLUTIONS, bollinger_bands, bollinger_long_signal, candle_history_start, fetch_candles, rsi,
+    RESOLUTIONS, bollinger_bands, bollinger_long_signal, fetch_candles, rsi,
 )
 from delta_client import (
-    CONTRACTS, DELTA_OPENER, dated_futures, delta_request,
+    CONTRACTS, DELTA_OPENER, delta_request,
     public_delta, strategy_activity, tradeable_product, valid_contract_symbol,
 )
 from live_strategy import LiveStrategy
+from options_chain import OPTIONS_TICKERS, analyze_chain
 
 
 DASHBOARD = Path(__file__).with_suffix(".html")
@@ -36,69 +37,40 @@ DASHBOARD_PORT = int(os.environ.get("DASHBOARD_PORT", "8768"))
 
 STATE_DIR = Path(os.environ.get("DELTA_STATE_DIR", str(DASHBOARD.parent)))
 STRATEGY = LiveStrategy(delta_request, public_delta, STATE_DIR / ".delta-positions.json")
-INDICATOR_CACHE = {}
-INDICATOR_HISTORY = {}
-INDICATOR_LOCK = Lock()
-INDICATOR_PENDING = set()
+OPTIONS_LOCK = Lock()
+OPTIONS_SNAPSHOT = {"chains": {}, "loading": True}
+OPTIONS_NEXT_REFRESH = 0
+OPTIONS_REFRESHING = False
 
 
-def indicator_snapshot(timeframe):
-    with INDICATOR_LOCK:
-        cached = INDICATOR_CACHE.get(timeframe)
-        if timeframe not in INDICATOR_PENDING and (
-                not cached or time.monotonic() - cached[0] >= 1):
-            INDICATOR_PENDING.add(timeframe)
-            Thread(target=sample_indicators, args=(timeframe,), daemon=True).start()
-        rows = cached[1] if cached else {}
-        return {"timeframe": timeframe,
-                "rows": [rows.get(symbol, {"contract": symbol}) for symbol in sorted(CONTRACTS)],
-                "loading": not cached or timeframe in INDICATOR_PENDING,
-                "unavailable": sum(row.get("stale", False) or row.get("candle_time") is None
-                                   for row in rows.values())}
-
-
-def sample_indicators(timeframe):
-    seconds, _ = RESOLUTIONS[timeframe]
+def refresh_options():
+    global OPTIONS_SNAPSHOT, OPTIONS_REFRESHING
     try:
-        now = int(time.time())
-
-        def read_contract(symbol):
-            try:
-                history_key = (timeframe, symbol)
-                history = INDICATOR_HISTORY.get(history_key, [])
-                start = history[-1].time - seconds if history else None
-                cutoff = candle_history_start(timeframe, now)
-                if start is not None and start < cutoff:
-                    history, start = [], None
-                updates = fetch_candles(public_delta, symbol, timeframe, now, start=start)
-                if updates:
-                    merged = {candle.time: candle for candle in history if candle.time >= cutoff}
-                    merged.update((candle.time, candle) for candle in updates if candle.time <= now)
-                    candles = [merged[key] for key in sorted(merged)]
-                    if candles:
-                        INDICATOR_HISTORY[history_key] = candles
-                        upper, lower = bollinger_bands(candles)
-                        return {"contract": symbol, "candle_time": candles[-1].time,
-                                "rsi": rsi(candles), "upper_band": upper, "lower_band": lower}
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-            return None
-
-        sampled_at = time.monotonic()
-        with INDICATOR_LOCK:
-            previous = INDICATOR_CACHE.get(timeframe, (0, {}))[1]
-            rows = dict(previous)
-            INDICATOR_CACHE[timeframe] = (sampled_at, rows)
-        with ThreadPoolExecutor(max_workers=len(CONTRACTS)) as pool:
-            requests = {pool.submit(read_contract, symbol): symbol for symbol in CONTRACTS}
-            for request in as_completed(requests):
-                symbol = requests[request]
-                row = request.result()
-                with INDICATOR_LOCK:
-                    rows[symbol] = row or {**previous.get(symbol, {"contract": symbol}), "stale": True}
+        tickers = public_delta(OPTIONS_TICKERS)
+        if not isinstance(tickers, list) or not tickers:
+            raise ValueError("Delta returned no option quotes.")
+        now = datetime.now(timezone.utc)
+        snapshot = {"chains": analyze_chain(tickers, now), "updated_at": now.isoformat()}
+    except (OSError, ValueError, TypeError, KeyError):
+        with OPTIONS_LOCK:
+            OPTIONS_SNAPSHOT = {**OPTIONS_SNAPSHOT, "loading": False, "stale": True}
+    else:
+        with OPTIONS_LOCK:
+            OPTIONS_SNAPSHOT = snapshot
     finally:
-        with INDICATOR_LOCK:
-            INDICATOR_PENDING.discard(timeframe)
+        with OPTIONS_LOCK:
+            OPTIONS_REFRESHING = False
+
+
+def options_snapshot():
+    global OPTIONS_NEXT_REFRESH, OPTIONS_REFRESHING
+    with OPTIONS_LOCK:
+        now = time.monotonic()
+        if not OPTIONS_REFRESHING and now >= OPTIONS_NEXT_REFRESH:
+            OPTIONS_NEXT_REFRESH = now + 1
+            OPTIONS_REFRESHING = True
+            Thread(target=refresh_options, daemon=True).start()
+        return OPTIONS_SNAPSHOT
 
 
 def order_payload(data):
@@ -221,21 +193,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             else:
                 self.send_json(200, {"balance_inr": str(balance)})
             return
-        if path == "/api/indicators":
-            requested = parse_qs(parsed.query).get("timeframe", ["3 min"])[0]
-            timeframe = STRATEGY.status()["timeframe"] or requested
-            if timeframe not in RESOLUTIONS:
-                self.send_json(400, {"message": "Invalid timeframe."})
-                return
-            self.send_json(200, indicator_snapshot(timeframe))
-            return
-        if path == "/api/contracts":
-            try:
-                futures = dated_futures()
-            except (OSError, ValueError, TypeError):
-                self.send_json(502, {"message": "Delta futures list unavailable."})
-            else:
-                self.send_json(200, {"dated_futures": futures})
+        if path == "/api/options-chain":
+            self.send_json(200, options_snapshot())
             return
         if path == POSITIONS_PATH:
             self.send_positions()
