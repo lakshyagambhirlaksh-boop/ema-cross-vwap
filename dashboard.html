@@ -85,12 +85,7 @@
     .positions-table { overflow-x: auto; }
     .positions-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     .positions-table th, .positions-table td { padding: .5rem; text-align: left; border-bottom: 1px solid #2d4055; }
-    .option-chain + .option-chain { margin-top: 1.5rem; }
-    .option-chain h3 { margin-bottom: .35rem; }
     .options-expiry { display: inline-grid; margin-bottom: .6rem; }
-    .option-chain-table { max-height: 22rem; overflow: auto; }
-    .option-chain-table th, .option-chain-table td { white-space: nowrap; font-size: .8rem; }
-    .option-chain-table thead { position: sticky; top: 0; background: #1d2e40; }
   </style>
 </head>
 <body>
@@ -143,28 +138,10 @@
       </form>
       <p id="contract-status" role="status"></p>
     </section>
-    <section aria-labelledby="chains-heading">
-      <h2 id="chains-heading">Delta options chains</h2>
-      <label class="options-expiry">Expiry (IST) <select id="options-expiry" disabled></select></label>
-      <p id="chains-status" role="status">Loading options from Delta?</p>
-      <div id="option-chains"></div>
-      <template id="option-chain-template">
-        <div class="option-chain">
-          <h3></h3>
-          <p class="option-pair"></p>
-          <div class="positions-table option-chain-table" tabindex="0">
-            <table>
-              <thead><tr>
-                <th scope="col">Contract</th><th scope="col">Strike</th><th scope="col">Delta</th>
-                <th scope="col">Bid</th><th scope="col">Ask</th><th scope="col">Mark</th>
-                <th scope="col">IV</th><th scope="col">Open interest</th><th scope="col">Volume</th>
-                <th scope="col">Gamma</th><th scope="col">Theta</th><th scope="col">Vega</th>
-              </tr></thead>
-              <tbody></tbody>
-            </table>
-          </div>
-        </div>
-      </template>
+    <section>
+      <label class="options-expiry">Expiry (IST)
+        <select id="options-expiry" disabled><option value="">Loading?</option></select>
+      </label>
     </section>
     <section aria-labelledby="positions-heading">
       <h2 id="positions-heading">Open positions</h2>
@@ -485,65 +462,26 @@
         if (saveButton) saveButton.disabled = false;
       }
     });
-    const chainStatus = document.querySelector("#chains-status");
-    const chainContainer = document.querySelector("#option-chains");
-    const chainTemplate = document.querySelector("#option-chain-template");
-    const chainViews = new Map();
     const optionsExpiry = document.querySelector("#options-expiry");
-    const optionTime = new Intl.DateTimeFormat("en-IN", {
-      timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", second: "2-digit"
-    });
     let optionsPending = false;
     let optionsData = {};
     let listedExpiries = "";
     let chosenExpiry = null;
     optionsExpiry.addEventListener("change", () => {
       chosenExpiry = optionsExpiry.value;
-      for (const [asset, chain] of Object.entries(optionsData)) renderChain(asset, chain);
     });
     function updateOptionsExpiry() {
       const btcDates = new Set((optionsData.BTC?.rows ?? []).map(row => row.expiry));
       const dates = [...new Set((optionsData.ETH?.rows ?? []).map(row => row.expiry))]
         .filter(date => btcDates.has(date)).sort();
       if (dates.join(",") === listedExpiries) return;
-      optionsExpiry.replaceChildren(...dates.map((date, index) =>
-        new Option(index === 0 ? date + " (nearest)" : date, date)));
+      optionsExpiry.replaceChildren(...(dates.length
+        ? dates.map((date, index) => new Option(index === 0 ? date + " (nearest)" : date, date))
+        : [new Option("No common expiry", "")]));
       if (!dates.includes(chosenExpiry)) chosenExpiry = null;
       if (dates.length) optionsExpiry.value = chosenExpiry ?? dates[0];
       optionsExpiry.disabled = !dates.length;
       listedExpiries = dates.join(",");
-    }
-    function renderChain(asset, data) {
-      let view = chainViews.get(asset);
-      if (!view) {
-        const element = chainTemplate.content.firstElementChild.cloneNode(true);
-        view = { element, rows: element.querySelector("tbody"), signature: "" };
-        chainViews.set(asset, view);
-        chainContainer.append(element);
-      }
-      const name = asset === "BTC" ? "BTC" : "Ethereum (ETH)";
-      view.element.querySelector("h3").textContent = name + (data.spot ? " ? Spot $" + data.spot : "");
-      view.element.querySelector("table").setAttribute("aria-label", name + " option quotes");
-      const pair = data.pair;
-      view.element.querySelector(".option-pair").textContent = pair
-        ? "Daily candidate: " + pair.call + " (" + pair.call_delta + ") and " + pair.put +
-          " (" + pair.put_delta + ") ? Delta gap " + pair.delta_gap
-        : "No qualifying pair for daily expiry " + data.daily_expiry + ".";
-      const filtered = data.rows.filter(row => row.expiry === optionsExpiry.value);
-      const signature = JSON.stringify(filtered);
-      if (signature === view.signature) return;
-      const rows = document.createDocumentFragment();
-      for (const row of filtered) {
-        const tr = document.createElement("tr");
-        const iv = row.iv == null || !Number.isFinite(Number(row.iv)) ? null : (100 * Number(row.iv)).toFixed(2) + "%";
-        for (const value of [row.symbol, row.strike, row.delta, row.bid, row.ask, row.mark, iv,
-          row.oi, row.volume, row.gamma, row.theta, row.vega]) {
-          tr.insertCell().textContent = value ?? "?";
-        }
-        rows.append(tr);
-      }
-      view.rows.replaceChildren(rows);
-      view.signature = signature;
     }
     async function refreshOptions() {
       if (optionsPending) return;
@@ -554,13 +492,9 @@
         const data = await response.json();
         optionsData = data.chains;
         updateOptionsExpiry();
-        for (const [asset, chain] of Object.entries(optionsData)) renderChain(asset, chain);
-        chainStatus.textContent = data.stale ? (data.updated_at
-          ? "Delta quotes delayed. Showing the last available data." : "Delta quotes unavailable. Retrying…") :
-          data.loading ? "Loading options from Delta?" :
-          "Last refreshed at " + optionTime.format(new Date(data.updated_at)) + " IST";
+        if (!listedExpiries && data.stale) optionsExpiry.options[0].textContent = "Unavailable";
       } catch {
-        chainStatus.textContent = "Could not refresh Delta options data.";
+        if (!listedExpiries) optionsExpiry.options[0].textContent = "Unavailable";
       } finally {
         optionsPending = false;
       }
