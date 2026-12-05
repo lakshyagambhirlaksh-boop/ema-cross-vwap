@@ -2,7 +2,7 @@
 
 The dashboard runs the BTC and ETH daily-options strategy. The futures strategy has been retired from automatic entry. The dashboard can still manage exits for previously tracked futures positions.
 
-Select BTC and/or ETH, enter the lots per leg, save the selection, and click **Start strategy** to enable the daily calendar spread. During the 5:31 PM IST minute, green Supertrend on the last closed 30-minute candle selects calls and red selects puts. The bot buys the second expiry before selling the first expiry at the same strike, at least 1% out of the money. At 5:30 PM the next day, the short settles on Delta and the bot closes the remaining long at market. The shared expiry dropdown shows listed expiries.
+Select BTC and/or ETH, enter the lots per leg, save the selection, and click **Start strategy** to enable the daily calendar spread. During the 5:31 PM IST minute, green Supertrend on the last closed 30-minute candle selects calls and red selects puts. The bot buys the second expiry before selling the first expiry at the same strike, closest to 1% out of the money. At 5:30 PM the next day, the short settles on Delta and the bot closes the remaining long at market. The shared expiry dropdown shows listed expiries.
 
 The bot uses market orders and persists each order reference before submission. If Delta gives an ambiguous response, the bot reconciles the original order ID before proceeding. An incomplete leg gets up to 20 retries, at least one second apart. After exhaustion the bot attempts to close the strategy-owned legs with reduce-only market orders. Clicking **Stop strategy** pauses new orders immediately, including any unfinished adjustment. Already submitted orders can still fill.
 

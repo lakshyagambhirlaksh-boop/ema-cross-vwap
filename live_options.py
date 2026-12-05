@@ -169,7 +169,7 @@ class LiveOptions:
             raise ValueError("Waiting for the completed 30-minute Supertrend candle.")
         pair = calendar_pair(chain["rows"], near, far, spot, supertrend_bullish(closed))
         if not pair:
-            raise ValueError("No common operational calendar strike at least 1% out of the money.")
+            raise ValueError("No common operational out-of-the-money strike in the two daily expiries.")
         short, long = pair
         multiplier = decimal_value(short["contract_value"])
         if not multiplier or multiplier <= 0 or multiplier != decimal_value(long["contract_value"]):
