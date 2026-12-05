@@ -3,8 +3,7 @@
 import json
 import logging
 import time
-from datetime import datetime, time as clock_time
-from decimal import Decimal
+from datetime import datetime, time as clock_time, timedelta
 from pathlib import Path
 from threading import Event, Lock, Thread
 from urllib.parse import urlencode
@@ -12,13 +11,12 @@ from uuid import uuid4
 
 from live_strategy import write_state
 from options_chain import IST, OPTIONS_TICKERS, analyze_chain, decimal_value
-from options_strategy import RULES, Option, plan_adjustment, plan_entry
+from delta_strategy import fetch_candles, supertrend_bullish
+from options_strategy import ASSETS, calendar_pair
 
 
 MAX_ATTEMPTS = 21
 TERMINAL = {"cancelled", "closed", "rejected"}
-FINAL_PROFIT_RATE = Decimal("0.05")
-PROFIT_REENTRY_SECONDS = 15 * 60
 logger = logging.getLogger(__name__)
 
 
@@ -41,7 +39,7 @@ class LiveOptions:
 
     def start(self, assets, lots):
         if (not isinstance(assets, list) or not assets or
-                any(not isinstance(asset, str) or asset not in RULES for asset in assets)
+                any(not isinstance(asset, str) or asset not in ASSETS for asset in assets)
                 or type(lots) is not int or not 1 <= lots <= 2_147_483_647):
             raise ValueError("Select BTC or ETH and enter a whole number of lots per leg.")
         with self.lock:
@@ -123,108 +121,75 @@ class LiveOptions:
             if not self.state["enabled"]:
                 return
             cycle = self.state["cycles"].get(asset)
-        if cycle and cycle["phase"] == "done" and cycle.get("reenter_at") is not None:
-            if now.timestamp() < cycle["reenter_at"]:
-                return
+        if cycle and not cycle.get("near_expiry"):
+            if now < self.expiry(cycle["expiry"]) and (cycle["holdings"] or cycle.get("pending")):
+                return  # Legacy legs remain on Delta until their shared expiry.
+            if cycle["holdings"] or cycle.get("pending"):
+                self.save_cycle(asset, {**cycle, "holdings": {}, "orders": [], "pending": None, "phase": "done"})
             cycle = None
         if cycle and now >= self.expiry(cycle["expiry"]):
+            if cycle["holdings"] or cycle.get("pending"):
+                self.save_cycle(asset, {**cycle, "holdings": {}, "orders": [], "pending": None, "phase": "done"})
             cycle = None
-        date = cycle["expiry"] if cycle else chain["daily_expiry"]
+        if cycle and cycle["phase"] == "blocked":
+            raise ValueError("Close retries exhausted. Check the remaining calendar position on Delta.")
+        if cycle and cycle["phase"] != "done":
+            if now >= self.expiry(cycle["near_expiry"]) and cycle["phase"] != "unwind":
+                if cycle.get("pending"):
+                    self.execute(asset, cycle)
+                    return
+                # Delta settles the near short. Close only the still-tradable long.
+                holdings = {symbol: position for symbol, position in cycle["holdings"].items()
+                            if symbol == cycle["far_symbol"] and position["size"] > 0}
+                self.queue_unwind(asset, {**cycle, "holdings": holdings})
+                return
+            if cycle["phase"] in ("pending", "unwind"):
+                row = next((r for r in chain["rows"] if cycle["orders"] and
+                            r["symbol"] == cycle["orders"][0]["symbol"]), None)
+                if row and not cycle["pending"] and row["status"] not in (None, "operational"):
+                    raise ValueError(f"Waiting for Delta market orders to reopen ({row['status']}).")
+                self.execute(asset, cycle)
+            return
+        if not selected or (now.hour, now.minute) != (17, 31):
+            return
+        today = now.date().isoformat()
+        if cycle and cycle.get("entry_day") == today:
+            return
         spot = decimal_value(chain["spot"])
         if spot is None or spot <= 0:
             raise ValueError("Delta spot price unavailable.")
-        products = {row["symbol"]: row for row in chain["rows"] if row["expiry"] == date}
-        expiry = self.expiry(date)
-        options = {
-            symbol: Option(symbol, asset, expiry, row["kind"], Decimal(row["strike"]),
-                           decimal_value(row["delta"]))
-            for symbol, row in products.items() if row["status"] == "operational"
-        }
-        if cycle is None:
-            if not selected or clock_time(17) <= now.time() < clock_time(17, 31):
-                return
-            if not options and products:
-                statuses = ", ".join(sorted({row["status"] or "unknown" for row in products.values()}))
-                raise ValueError(f"Delta daily options are unavailable for market orders ({statuses}).")
-            sellable = [contract for symbol, contract in options.items()
-                        if (decimal_value(products[symbol]["bid"]) or 0) > 0]
-            plan = plan_entry(sellable, asset, expiry, spot, lots)
-            if not plan:
-                raise ValueError("No daily call and put meet the distance and delta rules.")
-            cycle = {"expiry": date, "lots": lots, "holdings": {}, "phase": "pending", "reference": None}
-            cycle = self.plan(asset, cycle, products, plan)
-        elif cycle["phase"] == "open":
-            if not selected:
-                return
-            call, put = (options.get(cycle[leg]) for leg in ("call", "put"))
-            if call is None or put is None:
-                raise ValueError("Active options are missing from the operational chain.")
-            plan = plan_adjustment(options.values(), call, put, spot, Decimal(cycle["reference"]), cycle["lots"])
-            if not plan:
-                return
-            cycle = self.plan(asset, cycle, products, plan)
-        elif cycle["phase"] == "final":
-            if self.final_profit_reached(cycle, products):
-                self.queue_unwind(asset, cycle, profit_exit=True)
-            return
-        if cycle["phase"] in ("pending", "unwind"):
-            if cycle["orders"] and not cycle["pending"]:
-                row = products.get(cycle["orders"][0]["symbol"])
-                if row and row["status"] not in (None, "operational"):
-                    raise ValueError(f"Waiting for Delta market orders to reopen ({row['status']}).")
-            self.execute(asset, cycle, spot)
-        elif cycle["phase"] == "blocked":
-            raise ValueError("Unwind retries exhausted. Check remaining legs on Delta.")
-
-    def final_profit_reached(self, cycle, products):
-        response = self.private("GET", "/v2/positions/margined")
-        if not response.get("success"):
-            raise ValueError("Could not read Delta positions for the final profit target.")
-        positions = {int(row["product_id"]): row for row in response["result"] if int(row["size"])}
-        combined_pnl = short_premium = Decimal(0)
-        for symbol, holding in cycle["holdings"].items():
-            position = positions.get(holding["product_id"])
-            if position is None or int(position["size"]) != holding["size"]:
-                raise ValueError("Delta position differs from the strategy lots for " + symbol + ".")
-            product = products.get(symbol, {})
-            price = decimal_value(position.get("entry_price"))
-            multiplier = decimal_value(product.get("contract_value"))
-            quote_side = "ask" if holding["size"] < 0 else "bid"
-            close_price = decimal_value(product.get(quote_side))
-            if price is None or price <= 0 or multiplier is None or multiplier <= 0:
-                raise ValueError("Entry premium or contract size is unavailable for " + symbol + ".")
-            if close_price is None or close_price <= 0:
-                raise ValueError(f"Delta {quote_side} is unavailable for {symbol}.")
-            combined_pnl += (close_price - price) * multiplier * holding["size"]
-            if holding["size"] < 0:
-                short_premium += price * multiplier * abs(holding["size"])
-        return short_premium > 0 and combined_pnl >= short_premium * FINAL_PROFIT_RATE
-
-    def plan(self, asset, cycle, products, plan):
-        # Equal lots should also represent equal underlying quantities.
-        symbols = {plan.call.symbol, plan.put.symbol, *(order.contract.symbol for order in plan.orders)}
-        values = {decimal_value(products[symbol]["contract_value"]) for symbol in symbols}
-        if len(values) != 1 or None in values or next(iter(values)) <= 0:
-            raise ValueError("The option legs have incompatible contract sizes.")
-        for order in plan.orders:
-            quote = products[order.contract.symbol]["bid" if order.side == "sell" else "ask"]
-            if (decimal_value(quote) or 0) <= 0:
-                raise ValueError("No market quote to " + order.side + " " + order.contract.symbol + ".")
-        for symbol, position in cycle["holdings"].items():
-            self.verify_position(symbol, position["product_id"], position["size"])
-        orders = [{"symbol": order.contract.symbol, "side": order.side, "left": order.lots,
-                   "reduce_only": order.reduce_only, "product_id": int(products[order.contract.symbol]["product_id"]),
-                   "attempts": 0} for order in plan.orders]
-        cycle = {**cycle, "phase": "pending", "orders": orders, "pending": None, "next_attempt": 0,
-                 "planned_call": plan.call.symbol, "planned_put": plan.put.symbol, "final": plan.final}
+        near_date, far_date = (now.date() + timedelta(days=offset) for offset in (1, 2))
+        near, far = near_date.isoformat(), far_date.isoformat()
+        seconds = 1800
+        epoch = int(now.timestamp())
+        expected = (epoch // seconds - 1) * seconds
+        candles = fetch_candles(self.public, asset + "USD", "30 min", epoch)
+        closed = [candle for candle in candles if candle.time <= expected]
+        if len(closed) < 11 or closed[-1].time != expected:
+            raise ValueError("Waiting for the completed 30-minute Supertrend candle.")
+        pair = calendar_pair(chain["rows"], near, far, spot, supertrend_bullish(closed))
+        if not pair:
+            raise ValueError("No common operational calendar strike at least 1% out of the money.")
+        short, long = pair
+        multiplier = decimal_value(short["contract_value"])
+        if not multiplier or multiplier <= 0 or multiplier != decimal_value(long["contract_value"]):
+            raise ValueError("Calendar legs have incompatible contract sizes.")
+        if (decimal_value(long["ask"]) or 0) <= 0 or (decimal_value(short["bid"]) or 0) <= 0:
+            raise ValueError("Calendar spread has no executable bid or ask.")
+        orders = [{"symbol": row["symbol"], "side": side, "left": lots, "reduce_only": False,
+                   "product_id": int(row["product_id"]), "attempts": 0}
+                  for row, side in ((long, "buy"), (short, "sell"))]
+        for order in orders:
+            self.verify_position(order["symbol"], order["product_id"], 0)
+        cycle = {"expiry": far, "near_expiry": near, "entry_day": today, "far_symbol": long["symbol"],
+                 "holdings": {}, "phase": "pending", "orders": orders, "pending": None, "next_attempt": 0}
         self.save_cycle(asset, cycle)
-        return cycle
+        self.execute(asset, cycle)
 
-    def execute(self, asset, cycle, spot):
+    def execute(self, asset, cycle):
         if not cycle["orders"]:
-            next_phase = "done" if cycle["phase"] == "unwind" else "final" if cycle["final"] else "open"
-            self.save_cycle(asset, {**cycle, "phase": next_phase, "reference": str(spot),
-                                    "call": cycle.get("planned_call"), "put": cycle.get("planned_put")})
+            next_phase = "done" if cycle["phase"] == "unwind" else "open"
+            self.save_cycle(asset, {**cycle, "phase": next_phase})
             return
         leg = cycle["orders"][0]
         cid = cycle["pending"]
@@ -269,12 +234,13 @@ class LiveOptions:
             raise ValueError("Delta position differs from the strategy lots for " + symbol + ".")
 
     def persist_submission(self, asset, cycle, leg):
-        prefix = "dn-reduce-" if leg["reduce_only"] else "dn-open-"
+        prefix = "cal-reduce-" if leg["reduce_only"] else "cal-open-"
         cid = prefix + uuid4().hex[:32 - len(prefix)]
         leg = {**leg, "attempts": leg["attempts"] + 1}
         cycle = {**cycle, "orders": [leg, *cycle["orders"][1:]], "pending": cid, "next_attempt": time.time() + 1}
         with self.lock:
-            if not self.state["enabled"] or datetime.now(IST) >= self.expiry(cycle["expiry"]):
+            date = cycle["expiry"] if cycle["phase"] == "unwind" else cycle["near_expiry"]
+            if not self.state["enabled"] or datetime.now(IST) >= self.expiry(date):
                 return None
             self.save(cycles={**self.state["cycles"], asset: cycle})
         return cid
@@ -298,8 +264,8 @@ class LiveOptions:
         now = time.time()
         updated = {**cycle, "holdings": holdings, "orders": remainder, "pending": None,
                    "next_attempt": max(cycle["next_attempt"], now)}
-        if cycle.get("profit_exit") and not holdings and not remainder:
-            updated.update(phase="done", reenter_at=now + PROFIT_REENTRY_SECONDS)
+        if cycle["phase"] == "unwind" and not holdings and not remainder:
+            updated["phase"] = "done"
         self.save_cycle(asset, updated)
 
     def on_exhaustion(self, asset, cycle):
@@ -308,9 +274,9 @@ class LiveOptions:
             raise ValueError("Unwind retries exhausted. Check remaining legs on Delta.")
         self.queue_unwind(asset, cycle)
 
-    def queue_unwind(self, asset, cycle, *, profit_exit=False):
+    def queue_unwind(self, asset, cycle):
         holdings = sorted(cycle["holdings"].items(), key=lambda item: item[1]["size"] > 0)
         orders = [{"symbol": symbol, "product_id": position["product_id"], "left": abs(position["size"]),
                    "side": "buy" if position["size"] < 0 else "sell", "reduce_only": True, "attempts": 0}
                   for symbol, position in holdings]
-        self.save_cycle(asset, {**cycle, "phase": "unwind", "orders": orders, "profit_exit": profit_exit})
+        self.save_cycle(asset, {**cycle, "phase": "unwind", "orders": orders})

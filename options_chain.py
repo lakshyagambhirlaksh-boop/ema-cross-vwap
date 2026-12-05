@@ -3,7 +3,7 @@
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from options_strategy import RULES, Option, delta_gap, plan_entry
+from options_strategy import ASSETS
 
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -24,13 +24,12 @@ def analyze_chain(tickers, now):
     if daily <= local_now:
         daily += timedelta(days=1)
     chains = {asset: {"spot": None, "rows": [], "daily_expiry": daily.date().isoformat()}
-              for asset in RULES}
-    daily_contracts = {asset: [] for asset in RULES}
+              for asset in ASSETS}
     spot_samples = {}
     for ticker in tickers:
         symbol = ticker.get("symbol") or ""
         parts = symbol.split("-")
-        if len(parts) != 4 or parts[0] not in ("C", "P") or parts[1] not in RULES:
+        if len(parts) != 4 or parts[0] not in ("C", "P") or parts[1] not in ASSETS:
             continue
         prefix, asset, strike_text, expiry_text = parts
         try:
@@ -57,16 +56,8 @@ def analyze_chain(tickers, now):
             "iv": quotes.get("mark_iv"), "oi": ticker.get("oi_contracts"), "volume": ticker.get("volume"),
             "gamma": greeks.get("gamma"), "theta": greeks.get("theta"), "vega": greeks.get("vega"),
         })
-        if expiry == daily and ticker.get("product_trading_status") == "operational":
-            daily_contracts[asset].append(Option(symbol, asset, expiry, kind, strike, delta))
     for asset, chain in chains.items():
         chain["rows"].sort(key=lambda row: (row["expiry"], Decimal(row["strike"]), row["kind"]))
         spot = spot_samples.get(asset, (None, None))[1]
         chain["spot"] = str(spot) if spot is not None else None
-        pair = plan_entry(daily_contracts[asset], asset, daily, spot, 1) if spot is not None else None
-        chain["pair"] = {
-            "call": pair.call.symbol, "put": pair.put.symbol,
-            "call_delta": str(pair.call.delta), "put_delta": str(pair.put.delta),
-            "delta_gap": str(delta_gap(pair.call, pair.put)),
-        } if pair else None
     return chains

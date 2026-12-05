@@ -91,7 +91,7 @@
 <body>
   <div class="layout">
   <main>
-    <h1>Delta Neutral Strategy</h1>
+    <h1>Calendar Spread Strategy</h1>
     <section>
       <h2>Strategy controls</h2>
       <div class="controls">
@@ -509,7 +509,8 @@
     const activityRows = document.querySelector("#activity-rows");
     const strategyEntryReasons = new Set([
       "Confirmed EMA / VWAP entry", "Confirmed 8 EMA / VWAP entry",
-      "Bollinger Bands / RSI long entry", "Bollinger Bands / RSI short entry", "Delta-neutral options entry"
+      "Bollinger Bands / RSI long entry", "Bollinger Bands / RSI short entry", "Delta-neutral options entry",
+      "Calendar spread entry"
     ]);
     const strategyReasons = new Set([
       ...strategyEntryReasons,

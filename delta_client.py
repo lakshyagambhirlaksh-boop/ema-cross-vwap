@@ -40,6 +40,8 @@ def tradeable_product(public, symbol):
 
 
 ORDER_REASONS = {
+    "cal-open-": "Calendar spread entry",
+    "cal-reduce-": "Calendar spread close",
     "dn-open-": "Delta-neutral options entry",
     "dn-reduce-": "Delta-neutral options close",
     "ema-sl-": "Stop-loss",
@@ -181,7 +183,8 @@ def strategy_activity(orders):
     for order in orders:
         tagged = (order.get("client_order_id") or "").startswith(prefixes)
         if filled_lots(order) and (tagged or order.get("id") in verified_brackets):
-            opening = (order.get("client_order_id") or "").startswith(("ema-entry-", "bb-entry-", "dn-open-"))
+            opening = (order.get("client_order_id") or "").startswith(
+                ("ema-entry-", "bb-entry-", "dn-open-", "cal-open-"))
             pnl = "0" if opening else (order.get("meta_data") or {}).get("pnl")
             asset = ((order.get("product") or {}).get("settling_asset") or {}).get("symbol")
             rows.append({**activity_row(order), "strategy_verified": True,
