@@ -1,6 +1,6 @@
 # EMA 20 Futures Strategy
 
-The VPS scans BTCUSD and ETHUSD on 15-minute candles after **Start strategy**. EMA 20 must slope in the trade direction over three candles. A long signal touches the EMA and closes back above it, with the reverse rules for shorts. A break of the signal extreme during the next two candles triggers a market entry. A stop touch before entry cancels the setup.
+The VPS scans BTCUSD and ETHUSD on 15-minute candles after **Start strategy**. EMA 20 must slope in the trade direction over three candles. A long signal touches the EMA and closes back above it, with the reverse rules for shorts. A break of the signal extreme during the next two candles triggers a post-only maker entry. After 12 seconds the bot can switch to a market order if Delta confirms cancellation with no fills and the setup is still valid. A stop touch before entry cancels the setup.
 
 The stop uses the other extreme of the signal candle. The bot calculates a 1.5R target from the actual entry fill, rounded to the contract tick. Stop and target triggers use the existing reduce-only maker-limit exit handling. Stop strategy pauses new entries while existing futures trades continue to be monitored.
 

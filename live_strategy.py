@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 MAKER_INTERVAL = 2
 MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
+EMA_MAKER_SECONDS = 12
 MAX_ORDER_REPLACEMENTS = 5
 FUTURES = ("BTCUSD", "ETHUSD")
 EMA_TIMEFRAME = "15 min"
@@ -204,7 +205,15 @@ class LiveStrategy:
         return next((item for item in active if item.get("client_order_id") == client_id), None)
 
     def maker_running(self, trade):
-        return self.enabled and self.started_at == trade["maker"]["run_started"]
+        maker = trade["maker"]
+        return (self.enabled and self.started_at == maker["run_started"]
+                and time.time() < maker.get("expires", float("inf")))
+
+    @staticmethod
+    def entry_prefix(trade):
+        if trade.get("strategy") == "ema20":
+            return "ema20-entry-"
+        return "bb-entry-" if trade.get("entry_target") else "ema-entry-"
 
     @staticmethod
     def entry_target_for_price(trade, price):
@@ -233,15 +242,20 @@ class LiveStrategy:
         if fallback:
             price = self.maker_quote(symbol, trade["side"])
             if self.maker_price_is_safe(trade, price) and not int(self.position(trade["id"])["size"]):
-                prefix = "bb-entry-" if trade.get("entry_target") else "ema-entry-"
-                final["client_id"] = strategy_order_id(prefix)
+                final["client_id"] = strategy_order_id(self.entry_prefix(trade))
                 with self.lock:
                     if self.maker_running(trade):
                         self.save_trade(symbol, final)
                     else:
                         self.save_trade(symbol, None)
                         return
-                self.market_entry(symbol, final["side"], final["lots"], client_id=final["client_id"])
+                try:
+                    self.market_entry(symbol, final["side"], final["lots"], client_id=final["client_id"])
+                except DeltaOrderError as error:
+                    if not error.outcome_unknown:
+                        with self.lock:
+                            self.save_trade(symbol, None)
+                    raise
                 self.manage(symbol, final, int(time.time()))
                 return
         with self.lock:
@@ -298,7 +312,8 @@ class LiveStrategy:
         if rejected and replacements >= MAX_ORDER_REPLACEMENTS:
             self.finish_maker(symbol, trade, 0, False)
             raise ValueError("Entry abandoned after five rejected replacement attempts.")
-        if allowed and rejected and (expired or maker["checks"] >= MAKER_MAX_EDITS):
+        if (trade.get("strategy") != "ema20" and allowed and rejected
+                and (expired or maker["checks"] >= MAKER_MAX_EDITS)):
             # A rejection can arrive after the resting-order window has elapsed.
             trade = self.save_maker(symbol, trade, rejected=True, deadline=now + MAKER_DEADLINE,
                                     next_check=now + MAKER_INTERVAL, checks=0, no_fallback=True)
@@ -331,10 +346,10 @@ class LiveStrategy:
             with self.lock:
                 if not self.maker_running(trade) or time.time() >= maker["deadline"]:
                     return
-            prefix = "bb-entry-" if trade.get("entry_target") else "ema-entry-"
-            trade = {**trade, "client_id": strategy_order_id(prefix)}
+            trade = {**trade, "client_id": strategy_order_id(self.entry_prefix(trade))}
+            deadline = maker["deadline"] if trade.get("strategy") == "ema20" else time.time() + MAKER_DEADLINE
             trade = self.save_maker(symbol, trade, rejected=False, replacements=replacements + 1,
-                                    deadline=time.time() + MAKER_DEADLINE, checks=0,
+                                    deadline=deadline, checks=0,
                                     cancel_requested=False, no_fallback=True)
             self.submit_maker(symbol, trade, price)
         elif price != Decimal(str(order["limit_price"])):
@@ -535,21 +550,23 @@ class LiveStrategy:
         if int(self.position(settings["id"])["size"]):
             self.discard_setup(symbol, started, expected)
             return
+        price = self.maker_quote(symbol, side)
+        stop = Decimal(str(signal.low if side == "buy" else signal.high))
+        if not (price > stop if side == "buy" else price < stop):
+            self.discard_setup(symbol, started, expected)
+            return
         with self.lock:
-            if not self.enabled or self.started_at != started or time.time() >= expires:
+            submitted_at = time.time()
+            if not self.enabled or self.started_at != started or submitted_at >= expires:
                 return
             trade = {**self.settings[symbol], "strategy": "ema20", "side": side,
-                     "stop": str(signal.low if side == "buy" else signal.high),
-                     "client_id": strategy_order_id("ema20-entry-")}
+                     "stop": str(stop), "client_id": strategy_order_id("ema20-entry-"),
+                     "maker": {"deadline": submitted_at + EMA_MAKER_SECONDS,
+                               "next_check": submitted_at + MAKER_INTERVAL, "checks": 0,
+                               "run_started": started, "expires": expires}}
             self.save_trade(symbol, trade)
             self.scans[symbol] = expected, None
-        try:
-            self.market_entry(symbol, side, trade["lots"], client_id=trade["client_id"])
-        except DeltaOrderError as error:
-            if not error.outcome_unknown:
-                with self.lock:
-                    self.save_trade(symbol, None)
-            raise
+        self.submit_maker(symbol, trade, price)
 
     def discard_setup(self, symbol, started, checked):
         with self.lock:
