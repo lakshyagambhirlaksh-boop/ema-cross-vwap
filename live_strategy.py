@@ -18,6 +18,7 @@ MAKER_INTERVAL = 2
 MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
 EMA_MAKER_SECONDS = 12
+EMA_MAKER_CHECKS = 5
 MAX_ORDER_REPLACEMENTS = 5
 FUTURES = ("BTCUSD", "ETHUSD")
 EMA_TIMEFRAME = "15 min"
@@ -270,11 +271,15 @@ class LiveStrategy:
 
     def manage_maker(self, symbol, trade):
         maker = trade["maker"]
+        ema_entry = trade.get("strategy") == "ema20"
+        max_checks = EMA_MAKER_CHECKS if ema_entry else MAKER_MAX_EDITS
         now = time.time()
         with self.lock:
             allowed = self.maker_running(trade)
         expired = now >= maker["deadline"]
         if allowed and not expired and now < maker["next_check"]:
+            return
+        if ema_entry and allowed and not expired and maker["checks"] >= max_checks:
             return
 
         rejected = maker.get("rejected", False)
@@ -312,8 +317,8 @@ class LiveStrategy:
         if rejected and replacements >= MAX_ORDER_REPLACEMENTS:
             self.finish_maker(symbol, trade, 0, False)
             raise ValueError("Entry abandoned after five rejected replacement attempts.")
-        if (trade.get("strategy") != "ema20" and allowed and rejected
-                and (expired or maker["checks"] >= MAKER_MAX_EDITS)):
+        if (not ema_entry and allowed and rejected
+                and (expired or maker["checks"] >= max_checks)):
             # A rejection can arrive after the resting-order window has elapsed.
             trade = self.save_maker(symbol, trade, rejected=True, deadline=now + MAKER_DEADLINE,
                                     next_check=now + MAKER_INTERVAL, checks=0, no_fallback=True)
@@ -321,7 +326,7 @@ class LiveStrategy:
         if not allowed or expired:
             self.finish_maker(symbol, trade, 0, False)
             return
-        if maker["checks"] >= MAKER_MAX_EDITS:
+        if maker["checks"] >= max_checks:
             return
 
         price = self.maker_quote(symbol, trade["side"])
@@ -347,9 +352,9 @@ class LiveStrategy:
                 if not self.maker_running(trade) or time.time() >= maker["deadline"]:
                     return
             trade = {**trade, "client_id": strategy_order_id(self.entry_prefix(trade))}
-            deadline = maker["deadline"] if trade.get("strategy") == "ema20" else time.time() + MAKER_DEADLINE
+            deadline = maker["deadline"] if ema_entry else time.time() + MAKER_DEADLINE
             trade = self.save_maker(symbol, trade, rejected=False, replacements=replacements + 1,
-                                    deadline=deadline, checks=0,
+                                    deadline=deadline, checks=trade["maker"]["checks"] if ema_entry else 0,
                                     cancel_requested=False, no_fallback=True)
             self.submit_maker(symbol, trade, price)
         elif price != Decimal(str(order["limit_price"])):
