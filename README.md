@@ -4,8 +4,6 @@ The VPS scans BTCUSD and ETHUSD on 15-minute candles after **Start strategy**. E
 
 The stop uses the other extreme of the signal candle. The bot calculates a 1.5R target from the actual entry fill, rounded to the contract tick. Stop and target triggers use the existing reduce-only maker-limit exit handling. Stop strategy pauses new entries while existing futures trades continue to be monitored.
 
-The calendar engine no longer opens new spreads. Any enabled, previously tracked spread retains its expiry management.
-
 ## Run locally
 
 Use Python 3.10 or later. The dashboard uses the Python standard library.

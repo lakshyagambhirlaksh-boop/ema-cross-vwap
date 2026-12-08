@@ -7,12 +7,10 @@ import runpy
 import socket
 import sys
 import time
-from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 from urllib.error import URLError
 from uuid import uuid4
@@ -25,8 +23,6 @@ from delta_client import (
     public_delta, strategy_activity, tradeable_product, valid_contract_symbol,
 )
 from live_strategy import LiveStrategy
-from live_options import LiveOptions
-from options_chain import OPTIONS_TICKERS, analyze_chain
 
 
 DASHBOARD = Path(__file__).with_suffix(".html")
@@ -38,41 +34,6 @@ DASHBOARD_PORT = int(os.environ.get("DASHBOARD_PORT", "8768"))
 
 STATE_DIR = Path(os.environ.get("DELTA_STATE_DIR", str(DASHBOARD.parent)))
 STRATEGY = LiveStrategy(delta_request, public_delta, STATE_DIR / ".delta-positions.json")
-OPTIONS = LiveOptions(delta_request, public_delta, STATE_DIR / ".delta-options.json")
-OPTIONS_LOCK = Lock()
-OPTIONS_SNAPSHOT = {"chains": {}, "loading": True}
-OPTIONS_NEXT_REFRESH = 0
-OPTIONS_REFRESHING = False
-
-
-def refresh_options():
-    global OPTIONS_SNAPSHOT, OPTIONS_REFRESHING
-    try:
-        tickers = public_delta(OPTIONS_TICKERS)
-        if not isinstance(tickers, list) or not tickers:
-            raise ValueError("Delta returned no option quotes.")
-        now = datetime.now(timezone.utc)
-        snapshot = {"chains": analyze_chain(tickers, now), "updated_at": now.isoformat()}
-    except (OSError, ValueError, TypeError, KeyError):
-        with OPTIONS_LOCK:
-            OPTIONS_SNAPSHOT = {**OPTIONS_SNAPSHOT, "loading": False, "stale": True}
-    else:
-        with OPTIONS_LOCK:
-            OPTIONS_SNAPSHOT = snapshot
-    finally:
-        with OPTIONS_LOCK:
-            OPTIONS_REFRESHING = False
-
-
-def options_snapshot():
-    global OPTIONS_NEXT_REFRESH, OPTIONS_REFRESHING
-    with OPTIONS_LOCK:
-        now = time.monotonic()
-        if not OPTIONS_REFRESHING and now >= OPTIONS_NEXT_REFRESH:
-            OPTIONS_NEXT_REFRESH = now + 1
-            OPTIONS_REFRESHING = True
-            Thread(target=refresh_options, daemon=True).start()
-        return OPTIONS_SNAPSHOT
 
 
 def order_payload(data):
@@ -206,9 +167,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_json(502, {"message": "Account balance unavailable."})
             else:
                 self.send_json(200, {"balance_inr": str(balance)})
-            return
-        if path == "/api/options-chain":
-            self.send_json(200, options_snapshot())
             return
         if path == POSITIONS_PATH:
             self.send_positions()
@@ -371,7 +329,6 @@ def main():
     with DashboardServer(("127.0.0.1", port), handler) as server:
         if not positions_only:
             STRATEGY.launch()
-            OPTIONS.launch()
         address = f"http://127.0.0.1:{server.server_port}/"
         print(f"{'Read-only positions feed' if positions_only else 'Dashboard'}: {address}", flush=True)
         try:
