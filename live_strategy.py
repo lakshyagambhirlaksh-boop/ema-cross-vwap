@@ -9,7 +9,8 @@ from threading import Event, Lock, Thread
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from delta_strategy import RESOLUTIONS, fetch_candles, rsi_exit
+from delta_client import tradeable_product
+from delta_strategy import RESOLUTIONS, ema20_pullback, fetch_candles, rsi_exit
 
 
 logger = logging.getLogger(__name__)
@@ -17,6 +18,8 @@ MAKER_INTERVAL = 2
 MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
 MAX_ORDER_REPLACEMENTS = 5
+FUTURES = ("BTCUSD", "ETHUSD")
+EMA_TIMEFRAME = "15 min"
 
 
 class DeltaOrderError(ValueError):
@@ -47,14 +50,16 @@ class LiveStrategy:
         self.private = private
         self.public = public
         self.journal = journal
-        self.run_config = journal.with_suffix(".run.json")
+        self.run_config = journal.with_suffix(".ema20.run.json")
         self.lock = Lock()
         self.wake = Event()
-        self.enabled = False
+        self.settings = json.loads(self.run_config.read_text()) if self.run_config.exists() else {}
+        self.enabled = bool(self.settings)
         self.errors = {}
         self.close_requests = {}
         self.trades = json.loads(journal.read_text()) if journal.exists() else {}
-        self.started_at = 0
+        self.started_at = time.time() if self.enabled else 0
+        self.scans = {}
 
     def launch(self):
         Thread(target=self.run, daemon=True, name="delta-strategy").start()
@@ -64,6 +69,36 @@ class LiveStrategy:
             self.enabled = False
             write_state(self.run_config, {})
         self.wake.set()
+
+    def start(self, assets, lots):
+        if (not isinstance(assets, list) or not assets or
+                any(symbol not in FUTURES for symbol in assets) or
+                type(lots) is not int or not 1 <= lots <= 2_147_483_647):
+            raise ValueError("Select BTCUSD or ETHUSD and enter a positive whole number of lots.")
+        self.call("GET", "/v2/positions/margined")
+        products = {}
+        for symbol in dict.fromkeys(assets):
+            product = tradeable_product(self.public, symbol)
+            products[symbol] = {"id": int(product["id"]), "tick": str(product["tick_size"]),
+                                "timeframe": EMA_TIMEFRAME, "lots": lots}
+        with self.lock:
+            if self.enabled:
+                raise ValueError("Stop new entries before changing strategy settings.")
+            write_state(self.run_config, products)
+            self.settings = products
+            self.started_at = time.time()
+            self.scans.clear()
+            self.enabled = True
+        self.wake.set()
+
+    def update_lots(self, lots):
+        with self.lock:
+            if not self.enabled:
+                return False
+            settings = {symbol: {**product, "lots": lots} for symbol, product in self.settings.items()}
+            write_state(self.run_config, settings)
+            self.settings = settings
+            return True
 
     def request_close(self, symbol, product_id, size, entry_price):
         with self.lock:
@@ -98,8 +133,8 @@ class LiveStrategy:
 
     def status(self):
         with self.lock:
-            return {"running": False, "positions": len(self.trades), "errors": dict(self.errors),
-                    "timeframe": None, "entry_available": False}
+            return {"running": self.enabled, "positions": len(self.trades), "errors": dict(self.errors),
+                    "timeframe": EMA_TIMEFRAME, "entry_available": True}
 
     def save_trade(self, symbol, trade):
         # Called with the lock held. Persist before sending an entry.
@@ -452,6 +487,8 @@ class LiveStrategy:
                 reason = "ema-sl-" if stop_hit else "ema-tp-"
                 self.start_limit_exit(symbol, trade, size, reason)
                 return
+        if trade.get("strategy") == "ema20":
+            return
         seconds, _ = RESOLUTIONS[trade["timeframe"]]
         traded = fetch_candles(self.public, symbol, trade["timeframe"], now)
         short_threshold = 25 if trade.get("entry_target") and trade["side"] == "sell" else 20
@@ -460,12 +497,73 @@ class LiveStrategy:
             self.start_limit_exit(symbol, trade, size, reason)
             return
 
-    def process(self, symbol, trade, now, close_request=None):
+    def scan(self, symbol, settings, now):
+        seconds = RESOLUTIONS[EMA_TIMEFRAME][0]
+        current = now // seconds * seconds
+        expected = current - seconds
+        with self.lock:
+            started = self.started_at
+            checked, setup = self.scans.get(symbol, (None, None))
+        if checked != expected:
+            recent = fetch_candles(self.public, symbol, EMA_TIMEFRAME, now)
+            closed = [bar for bar in recent if bar.time < current]
+            if not closed or closed[-1].time != expected:
+                return
+            signal = ema20_pullback(closed)
+            if signal and expected + seconds > started:
+                setup = signal
+            with self.lock:
+                if not self.enabled or self.started_at != started:
+                    return
+                self.scans[symbol] = expected, setup
+        if not setup:
+            return
+        side, signal = setup
+        expires = signal.time + 3 * seconds
+        if now >= expires:
+            self.discard_setup(symbol, started, expected)
+            return
+        recent = fetch_candles(self.public, symbol, EMA_TIMEFRAME, now, start=signal.time + seconds)
+        if not recent or recent[-1].time != current:
+            return
+        if any(bar.low <= signal.low if side == "buy" else bar.high >= signal.high for bar in recent):
+            self.discard_setup(symbol, started, expected)
+            return
+        last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
+        if not (last > Decimal(str(signal.high)) if side == "buy" else last < Decimal(str(signal.low))):
+            return
+        if int(self.position(settings["id"])["size"]):
+            self.discard_setup(symbol, started, expected)
+            return
+        with self.lock:
+            if not self.enabled or self.started_at != started or time.time() >= expires:
+                return
+            trade = {**self.settings[symbol], "strategy": "ema20", "side": side,
+                     "stop": str(signal.low if side == "buy" else signal.high),
+                     "client_id": strategy_order_id("ema20-entry-")}
+            self.save_trade(symbol, trade)
+            self.scans[symbol] = expected, None
+        try:
+            self.market_entry(symbol, side, trade["lots"], client_id=trade["client_id"])
+        except DeltaOrderError as error:
+            if not error.outcome_unknown:
+                with self.lock:
+                    self.save_trade(symbol, None)
+            raise
+
+    def discard_setup(self, symbol, started, checked):
+        with self.lock:
+            if self.started_at == started:
+                self.scans[symbol] = checked, None
+
+    def process(self, symbol, trade, now, close_request=None, settings=None):
         try:
             if close_request:
                 self.close_requested_position(symbol, trade, close_request)
             elif trade:
                 self.manage(symbol, trade, now)
+            elif settings:
+                self.scan(symbol, settings, now)
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as error:
             with self.lock:
                 message = str(error)
@@ -483,10 +581,11 @@ class LiveStrategy:
                 now = int(time.time())
                 with self.lock:
                     trades = dict(self.trades)
+                    settings = dict(self.settings) if self.enabled else {}
                     requests, self.close_requests = self.close_requests, {}
-                tracked_symbols = trades.keys() - requests.keys()
+                tracked_symbols = (trades.keys() | settings.keys()) - requests.keys()
                 jobs = [pool.submit(self.process, symbol, trades.get(symbol), now,
-                                    requests.get(symbol))
+                                    requests.get(symbol), settings.get(symbol))
                         for symbol in (*requests, *tracked_symbols)]
                 for job in jobs:
                     job.result()

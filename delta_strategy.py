@@ -24,6 +24,22 @@ class Candle:
     volume: float
 
 
+def ema20_pullback(closed):
+    if len(closed) < 23:
+        return None
+    average = closed[0].close
+    values = []
+    for candle in closed:
+        average += (candle.close - average) * (2 / 21)
+        values.append(average)
+    signal = closed[-1]
+    if values[-1] > values[-4] and signal.low <= average < signal.close:
+        return "buy", signal
+    if values[-1] < values[-4] and signal.high >= average > signal.close:
+        return "sell", signal
+    return None
+
+
 def candle_history_start(timeframe, now):
     seconds = SUPERTREND_SECONDS if timeframe == SUPERTREND_TIMEFRAME else RESOLUTIONS[timeframe][0]
     native_seconds = 300 if timeframe == "10 min" else seconds

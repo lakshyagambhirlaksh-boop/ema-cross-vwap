@@ -102,11 +102,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/strategy/stop":
             try:
-                OPTIONS.stop()
+                STRATEGY.stop()
             except OSError:
                 self.send_json(503, {"message": "New entries stopped, but Stop could not be saved for a restart."})
                 return
-            self.send_json(200, OPTIONS.status())
+            self.send_json(200, STRATEGY.status())
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -120,11 +120,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             try:
                 if not isinstance(data, dict):
                     raise ValueError("Invalid options settings.")
-                OPTIONS.start(data.get("contracts"), data.get("lots"))
+                STRATEGY.start(data.get("contracts"), data.get("lots"))
             except (ValueError, OSError) as error:
                 self.send_json(409, {"message": str(error)})
             else:
-                self.send_json(200, OPTIONS.status())
+                self.send_json(200, STRATEGY.status())
             return
         if self.path == "/api/positions/close":
             self.request_position_close(data)
@@ -135,7 +135,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_json(400, {"message": "Enter a valid whole number of lots."})
                 return
             try:
-                applied = OPTIONS.update_lots(lots)
+                applied = STRATEGY.update_lots(lots)
             except OSError:
                 self.send_json(503, {"message": "Could not save the lot size."})
             else:
@@ -217,7 +217,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_activity()
             return
         if path == "/api/strategy":
-            self.send_json(200, OPTIONS.status())
+            self.send_json(200, STRATEGY.status())
             return
         if path == "/api/strategy-check":
             query = parse_qs(parsed.query)

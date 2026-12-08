@@ -106,7 +106,7 @@ class LiveOptions:
         self.report_error("Options", None)
         for asset in dict.fromkeys([*state["assets"], *state["cycles"]]):
             try:
-                self.process(asset, chains[asset], now, state["lots"], asset in state["assets"])
+                self.process(asset, chains[asset], now, state["lots"], False)
             except (OSError, ValueError, KeyError, ArithmeticError, TypeError) as error:
                 self.report_error(asset, error)
             else:

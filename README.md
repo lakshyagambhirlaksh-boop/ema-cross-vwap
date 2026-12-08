@@ -1,12 +1,10 @@
-# Delta Strategy Dashboard
+# EMA 20 Futures Strategy
 
-The dashboard runs the BTC and ETH daily-options strategy. The futures strategy has been retired from automatic entry. The dashboard can still manage exits for previously tracked futures positions.
+The VPS scans BTCUSD and ETHUSD on 15-minute candles after **Start strategy**. EMA 20 must slope in the trade direction over three candles. A long signal touches the EMA and closes back above it, with the reverse rules for shorts. A break of the signal extreme during the next two candles triggers a market entry. A stop touch before entry cancels the setup.
 
-Select BTC and/or ETH, enter the lots per leg, save the selection, and click **Start strategy** to enable the daily calendar spread. During the 5:31 PM IST minute, green Supertrend on the last closed 30-minute candle selects calls and red selects puts. The bot buys the second expiry before selling the first expiry at the same strike, closest to 1% out of the money. At 5:30 PM the next day, the short settles on Delta and the bot closes the remaining long at market. The shared expiry dropdown shows listed expiries.
+The stop uses the other extreme of the signal candle. The bot calculates a 1.5R target from the actual entry fill, rounded to the contract tick. Stop and target triggers use the existing reduce-only maker-limit exit handling. Stop strategy pauses new entries while existing futures trades continue to be monitored.
 
-The bot uses market orders and persists each order reference before submission. If Delta gives an ambiguous response, the bot reconciles the original order ID before proceeding. An incomplete leg gets up to 20 retries, at least one second apart. After exhaustion the bot attempts to close the strategy-owned legs with reduce-only market orders. Clicking **Stop strategy** pauses new orders immediately, including any unfinished adjustment. Already submitted orders can still fill.
-
-A local dashboard and Python trading engine for Delta Exchange India futures. The dashboard lists the ten configured perpetuals and any active dated futures returned by Delta India. The engine validates each contract against Delta's product metadata. The dashboard also shows connection status, open positions, and recent order activity. The repository includes a separate TradingView Pine strategy.
+The calendar engine no longer opens new spreads. Any enabled, previously tracked spread retains its expiry management.
 
 ## Run locally
 

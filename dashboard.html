@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Calendar Spread Strategy</title>
+  <title>EMA 20 Futures Strategy</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -85,20 +85,19 @@
     .positions-table { overflow-x: auto; }
     .positions-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     .positions-table th, .positions-table td { padding: .5rem; text-align: left; border-bottom: 1px solid #2d4055; }
-    .options-expiry { display: inline-grid; margin-bottom: .6rem; }
   </style>
 </head>
 <body>
   <div class="layout">
   <main>
-    <h1>Calendar Spread Strategy (468)</h1>
+    <h1>EMA 20 Futures Strategy</h1>
     <section>
       <h2>Strategy controls</h2>
       <div class="controls">
         <button type="button" id="start" disabled>Start strategy</button>
         <button type="button" id="stop" disabled>Stop strategy</button>
         <div class="lot-controls">
-          <label>Lots per leg
+          <label>Lots per contract
             <input id="quantity" name="quantity" form="contract-form" type="number" min="1" step="1" value="1" required>
           </label>
         </div>
@@ -112,18 +111,13 @@
           <legend>Contracts</legend>
           <label class="all-contracts"><input type="checkbox" id="all-contracts" checked> Select all</label>
           <div class="contracts">
-            <label><input type="checkbox" name="contract" value="BTC" checked> BTC</label>
-            <label><input type="checkbox" name="contract" value="ETH" checked> Ethereum (ETH)</label>
+            <label><input type="checkbox" name="contract" value="BTCUSD" checked> BTCUSD</label>
+            <label><input type="checkbox" name="contract" value="ETHUSD" checked> ETHUSD</label>
           </div>
         </fieldset>
         <button type="submit">Save contract selection</button>
       </form>
       <p id="contract-status" role="status"></p>
-    </section>
-    <section>
-      <label class="options-expiry">Expiry (IST)
-        <select id="options-expiry" disabled><option value="">Loading...</option></select>
-      </label>
     </section>
     <section aria-labelledby="positions-heading">
       <h2 id="positions-heading">Open positions</h2>
@@ -223,7 +217,6 @@
       refreshPublicIp();
       refreshDeltaStatus();
       refreshMarketData();
-      refreshOptions();
       refreshPositions();
       refreshActivity();
     }
@@ -329,23 +322,23 @@
         return;
       }
       if (window.confirm("Start live strategy on " + contracts.join(", ") + "? " +
-          lots + " lot(s) per leg.")) {
+          lots + " lot(s) per contract.")) {
         controlStrategy("start", { contracts, lots });
       }
     });
     stop.addEventListener("click", () => controlStrategy("stop"));
-    const contractSettingsKey = "delta-options-contracts";
+    const contractSettingsKey = "delta-ema20-contracts";
     const quantity = document.querySelector("#quantity");
     let savedContracts = [];
     function showSavedContracts(count, lots) {
       const lotLabel = lots === 1 ? " lot" : " lots";
       const contractLabel = count === 1 ? " contract selected." : " contracts selected.";
-      contractStatus.textContent = "Saved " + lots + lotLabel + " per leg · " + count + contractLabel;
+      contractStatus.textContent = "Saved " + lots + lotLabel + " per contract · " + count + contractLabel;
     }
     try {
       const saved = JSON.parse(localStorage.getItem(contractSettingsKey) || "null");
       if (saved && Array.isArray(saved.contracts)) {
-        savedContracts = [...new Set(saved.contracts.filter(symbol => symbol === "BTC" || symbol === "ETH"))];
+        savedContracts = [...new Set(saved.contracts.filter(symbol => symbol === "BTCUSD" || symbol === "ETHUSD"))];
         for (const input of contractInputs) input.checked = savedContracts.includes(input.value);
         updateContractSelection();
         if (Number.isSafeInteger(saved.lots) && saved.lots > 0) {
@@ -384,7 +377,7 @@
         localStorage.setItem(contractSettingsKey, JSON.stringify({ contracts, lots }));
         if (applied) {
           contractStatus.textContent = "Live lot size updated to " + lots +
-            " per leg for new entries. Contract selection saved for the next start.";
+            " per contract for new entries. Contract selection saved for the next start.";
         } else {
           showSavedContracts(contracts.length, lots);
         }
@@ -396,44 +389,6 @@
         if (saveButton) saveButton.disabled = false;
       }
     });
-    const optionsExpiry = document.querySelector("#options-expiry");
-    let optionsPending = false;
-    let optionsData = {};
-    let listedExpiries = null;
-    let chosenExpiry = null;
-    optionsExpiry.addEventListener("change", () => {
-      chosenExpiry = optionsExpiry.value;
-    });
-    function updateOptionsExpiry() {
-      const btcDates = new Set((optionsData.BTC?.rows ?? []).map(row => row.expiry));
-      const dates = [...new Set((optionsData.ETH?.rows ?? []).map(row => row.expiry))]
-        .filter(date => btcDates.has(date)).sort();
-      if (dates.join(",") === listedExpiries) return;
-      optionsExpiry.replaceChildren(...(dates.length
-        ? dates.map((date, index) => new Option(index === 0 ? date + " (nearest)" : date, date))
-        : [new Option("No common expiry", "")]));
-      if (!dates.includes(chosenExpiry)) chosenExpiry = null;
-      if (dates.length) optionsExpiry.value = chosenExpiry ?? dates[0];
-      optionsExpiry.disabled = !dates.length;
-      listedExpiries = dates.join(",");
-    }
-    async function refreshOptions() {
-      if (optionsPending) return;
-      optionsPending = true;
-      try {
-        const response = await fetch("/api/options-chain", { cache: "no-store" });
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        optionsData = data.chains;
-        if (!data.loading && !data.stale) updateOptionsExpiry();
-        if (!listedExpiries && data.stale) optionsExpiry.options[0].textContent = "Unavailable";
-      } catch {
-        if (!listedExpiries) optionsExpiry.options[0].textContent = "Unavailable";
-      } finally {
-        optionsPending = false;
-      }
-    }
-
     const positionsStatus = document.querySelector("#positions-status");
     const closePositionStatus = document.querySelector("#close-position-status");
     const closeRequests = new Set();
@@ -509,7 +464,7 @@
     const strategyEntryReasons = new Set([
       "Confirmed EMA / VWAP entry", "Confirmed 8 EMA / VWAP entry",
       "Bollinger Bands / RSI long entry", "Bollinger Bands / RSI short entry", "Delta-neutral options entry",
-      "Calendar spread entry"
+      "Calendar spread entry", "EMA 20 pullback entry"
     ]);
     const strategyReasons = new Set([
       ...strategyEntryReasons,
