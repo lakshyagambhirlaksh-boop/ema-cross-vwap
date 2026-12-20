@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EMA 20 Futures Strategy</title>
+  <title>EMA 9/21 ADX Futures Strategy</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -90,7 +90,8 @@
 <body>
   <div class="layout">
   <main>
-    <h1>EMA 20 Futures Strategy</h1>
+    <h1>EMA 9/21 ADX Futures Strategy</h1>
+    <p>Mark Price · 15 min</p>
     <section>
       <h2>Strategy controls</h2>
       <div class="controls">
@@ -111,8 +112,16 @@
           <legend>Contracts</legend>
           <label class="all-contracts"><input type="checkbox" id="all-contracts" checked> Select all</label>
           <div class="contracts">
-            <label><input type="checkbox" name="contract" value="BTCUSD" checked> BTCUSD</label>
+            <label><input type="checkbox" name="contract" value="SNDKBUSD" checked> SNDKBUSD</label>
             <label><input type="checkbox" name="contract" value="ETHUSD" checked> ETHUSD</label>
+            <label><input type="checkbox" name="contract" value="SOLUSD" checked> SOLUSD</label>
+            <label><input type="checkbox" name="contract" value="XRPUSD" checked> XRPUSD</label>
+            <label><input type="checkbox" name="contract" value="DOGEUSD" checked> DOGEUSD</label>
+            <label><input type="checkbox" name="contract" value="LTCUSD" checked> LTCUSD</label>
+            <label><input type="checkbox" name="contract" value="AVAXUSD" checked> AVAXUSD</label>
+            <label><input type="checkbox" name="contract" value="ADAUSD" checked> ADAUSD</label>
+            <label><input type="checkbox" name="contract" value="LINKUSD" checked> LINKUSD</label>
+            <label><input type="checkbox" name="contract" value="XAUTUSD" checked> XAUTUSD</label>
           </div>
         </fieldset>
         <button type="submit">Save contract selection</button>
@@ -327,7 +336,7 @@
       }
     });
     stop.addEventListener("click", () => controlStrategy("stop"));
-    const contractSettingsKey = "delta-ema20-contracts";
+    const contractSettingsKey = "delta-ema921-contracts";
     const quantity = document.querySelector("#quantity");
     let savedContracts = [];
     function showSavedContracts(count, lots) {
@@ -338,7 +347,8 @@
     try {
       const saved = JSON.parse(localStorage.getItem(contractSettingsKey) || "null");
       if (saved && Array.isArray(saved.contracts)) {
-        savedContracts = [...new Set(saved.contracts.filter(symbol => symbol === "BTCUSD" || symbol === "ETHUSD"))];
+        const availableContracts = new Set(contractInputs.map(input => input.value));
+        savedContracts = [...new Set(saved.contracts.filter(symbol => availableContracts.has(symbol)))];
         for (const input of contractInputs) input.checked = savedContracts.includes(input.value);
         updateContractSelection();
         if (Number.isSafeInteger(saved.lots) && saved.lots > 0) {
@@ -464,7 +474,7 @@
     const strategyEntryReasons = new Set([
       "Confirmed EMA / VWAP entry", "Confirmed 8 EMA / VWAP entry",
       "Bollinger Bands / RSI long entry", "Bollinger Bands / RSI short entry", "Delta-neutral options entry",
-      "Calendar spread entry", "EMA 20 pullback entry"
+      "Calendar spread entry", "EMA 20 pullback entry", "EMA 9/21 crossover with ADX confirmation"
     ]);
     const strategyReasons = new Set([
       ...strategyEntryReasons,

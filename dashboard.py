@@ -16,13 +16,13 @@ from urllib.error import URLError
 from uuid import uuid4
 
 from delta_strategy import (
-    RESOLUTIONS, bollinger_bands, bollinger_long_signal, fetch_candles, rsi,
+    RESOLUTIONS, adx_values, ema_adx_entry, ema_values, fetch_candles, rsi,
 )
 from delta_client import (
     CONTRACTS, DELTA_OPENER, delta_request,
     public_delta, strategy_activity, tradeable_product, valid_contract_symbol,
 )
-from live_strategy import LiveStrategy
+from live_strategy import EMA_TIMEFRAME, FUTURES, LiveStrategy
 
 
 DASHBOARD = Path(__file__).with_suffix(".html")
@@ -180,32 +180,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/strategy-check":
             query = parse_qs(parsed.query)
             symbol = query.get("contract", ["XAUTUSD"])[0]
-            timeframe = query.get("timeframe", ["3 min"])[0]
-            if not valid_contract_symbol(symbol) or timeframe not in RESOLUTIONS:
+            timeframe = query.get("timeframe", [EMA_TIMEFRAME])[0]
+            if symbol not in FUTURES or timeframe != EMA_TIMEFRAME:
                 self.send_json(400, {"message": "Invalid contract or timeframe."})
                 return
             now = int(time.time())
             seconds, _ = RESOLUTIONS[timeframe]
             try:
                 tradeable_product(public_delta, symbol)
-                traded = fetch_candles(public_delta, symbol, timeframe, now)
                 mark = fetch_candles(public_delta, "MARK:" + symbol, timeframe, now)
-                closed = [candle for candle in traded if candle.time + seconds <= now]
+                closed = [candle for candle in mark if candle.time + seconds <= now]
                 if not closed:
                     raise ValueError("No closed candles.")
                 candle = closed[-1]
-                signal = bollinger_long_signal(closed)
-                upper, lower = bollinger_bands(closed)
+                signal = ema_adx_entry(closed, seconds)
                 positions = delta_request("GET", "/v2/positions/margined")
             except (OSError, ValueError, KeyError):
                 self.send_json(502, {"message": "Unable to read Delta strategy data."})
                 return
             self.send_json(200, {
                 "contract": symbol, "timeframe": timeframe, "candle_time": candle.time,
-                "rsi": rsi(closed), "upper_band": upper, "lower_band": lower,
-                "mark_candle_available": any(item.time == candle.time for item in mark),
-                "entry_setup": {"side": "buy", "signal_high": signal.high,
-                                "stop_loss": signal.low} if signal else None,
+                "rsi": rsi(closed), "ema9": ema_values(closed, 9)[-1],
+                "ema21": ema_values(closed, 21)[-1], "adx": adx_values(closed)[-1],
+                "mark_candle_available": True,
+                "entry_setup": {"side": signal[0], "signal_time": signal[1].time,
+                                "stop_loss": signal[2].low if signal[0] == "buy" else signal[2].high} if signal else None,
                 "positions_readable": positions.get("success") is True,
             })
             return

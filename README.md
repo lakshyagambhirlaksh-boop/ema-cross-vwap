@@ -1,8 +1,6 @@
-# EMA 20 Futures Strategy
+# EMA 9/21 ADX Futures Strategy
 
-The VPS scans BTCUSD and ETHUSD on 15-minute candles after **Start strategy**. EMA 20 must slope in the trade direction over three candles. A long signal touches the EMA and closes back above it, with the reverse rules for shorts. A break of the signal extreme during the next two candles triggers a post-only maker entry. After 12 seconds the bot can switch to a market order if Delta confirms cancellation with no fills and the setup is still valid. A stop touch before entry cancels the setup.
-
-The stop uses the other extreme of the signal candle. The bot calculates a 1.5R target from the actual entry fill, rounded to the contract tick. Stop and target triggers use the existing reduce-only maker-limit exit handling. Stop strategy pauses new entries while existing futures trades continue to be monitored.
+The VPS scans ten selected Delta perpetual futures on 15-minute Mark Price candles after **Start strategy**.
 
 ## Run locally
 
@@ -13,21 +11,17 @@ Use Python 3.10 or later. The dashboard uses the Python standard library.
 3. Run `python dashboard.py` from the project folder.
 4. Open [the dashboard](http://127.0.0.1:8768/) in a browser or in the VS Code Integrated Browser.
 
-The engine starts with new entries disabled on a fresh install. Select contracts, submit a timeframe, and set lots per contract before confirming **Start strategy**. The engine saves that choice and resumes scanning new candles after a service restart. **Stop strategy** saves the stopped state and pauses new entries while the engine continues managing tracked positions. Keep the Python process running for software-managed exits.
+The engine starts with new entries disabled on a fresh install. Select contracts and set lots per contract before confirming **Start strategy**. The engine saves that choice and resumes scanning new candles after a service restart. **Stop strategy** saves the stopped state and pauses new entries while the engine continues managing tracked positions. Keep the Python process running for software-managed exits.
 
 ## Trading rules
 
-- A long setup starts when a candle closes below the lower 20-period, two-deviation Bollinger Band with RSI(14) below 32.
-- The bot checks the last traded price for a break above the signal high. The setup can carry into later candles, and a newer qualifying signal replaces it.
-- A breakout can open a long only when Supertrend (ATR length 10, multiplier 3) is bullish on the latest completed 2-hour candle.
-- A short setup starts when a candle closes above the upper Bollinger Band with RSI(14) above 71. Within the next five candles, a break below the signal low can trigger entry if the last completed 2-hour Supertrend is bearish. A break above the signal high invalidates the setup. The stop is the signal high and the target is the lowest low of the last 55 completed candles at entry.
-- If the 55-candle target is more than 1.2% from the entry fill, the bot uses the highest high for a long or the lowest low for a short from the last 30 completed candles saved at the entry trigger.
-- Entries start with a post-only limit order at the best bid or ask. The bot checks every two seconds and reprices up to nine times. After about 19 seconds it may use a market order if the maker order has no fills and cancellation is confirmed. If a maker order partially fills, the bot cancels the rest and protects the filled lots. Exchange latency can extend the wait.
-- The long stop is the signal candle low. The long target starts at the highest high of the last 55 completed candles at the entry trigger.
-- Running-candle RSI triggers a long exit above 71 or a Bollinger Bands short exit at 25 or lower. Legacy short positions retain the 20-or-lower exit.
-- For new positions, the bot stores the stop and target locally and monitors Delta's last traded price. Bot-triggered exits use reduce-only post-only limit orders. The bot checks and reprices the order every two seconds for up to 20 seconds, then leaves the limit resting and continues checking it. The position stays open until the exit fills. This requires the bot and its Delta connection to stay online.
-
-The Python engine uses Delta candle data. It builds 10-minute candles from consecutive 5-minute candles and uses UTC day boundaries for session VWAP. Exact indicator parity with Delta's chart and the live order lifecycle have yet to be verified. Strategy entry and exit reason labels are available for orders sent by versions that include reason tags.
+- EMA 9 crossing above EMA 21 on a completed candle signals a long. Crossing below signals a short.
+- ADX (14) must be at least 26 on any of the three preceding candles, the crossover candle, or the next three completed candles. Entry is attempted when the crossover and ADX first qualify. A newer opposite crossover replaces the setup.
+- The stop-loss is the low of the candle immediately before the crossover for longs and its high for shorts. Targets are calculated from the actual fill and stop distance at 1.8R for longs and 2.5R for shorts, rounded to the contract tick.
+- Running-candle RSI (14) triggers an exit at 78 or above for longs and below 21 for shorts. A confirmed reverse EMA crossover also triggers an exit.
+- Signals, RSI and stop/target monitoring use Delta Mark Price. Order placement uses the best bid and ask.
+- Entries start with a post-only maker limit, checked and repriced at two-second intervals up to five times. After 12 seconds a market fallback can be attempted after confirmed cancellation with no fills, while the entry remains valid. A partial fill cancels the remainder and manages the filled lots.
+- Software-managed exits use reduce-only post-only limits with repricing for up to 20 seconds. The last limit stays resting after that window, and the position stays open until the exit fills. Keep the engine online.
 
 ## Deploy the Streamlit dashboard
 
@@ -41,7 +35,7 @@ DELTA_API_SECRET = "your_delta_api_secret"
 DASHBOARD_ACCESS_CODE = "a_long_unique_random_access_code"
 ```
 
-Delta must allowlist the cloud server's outbound IPv4 for the live key. Unlock the dashboard, select contracts and lots, submit your timeframe, and confirm **Start strategy** to enable real orders. **Stop strategy** pauses entries and continues managing positions opened by that engine. Run only one strategy engine for the same account and contracts. If you change the credentials for the same API key, reboot the Streamlit app to refresh the cached trading connection.
+Delta must allowlist the cloud server's outbound IPv4 for the live key. Unlock the dashboard, select contracts and lots, and confirm **Start strategy** to enable real orders. **Stop strategy** pauses entries and continues managing positions opened by that engine. Run only one strategy engine for the same account and contracts. If you change the credentials for the same API key, reboot the Streamlit app to refresh the cached trading connection.
 
 Streamlit Community Cloud can sleep or restart. While its process is down, software-managed exits cannot run. Delta's accepted stop-loss and target orders remain on the exchange. Cloud storage also does not guarantee that the position journal survives a redeploy. Use the local engine or an always-on host with persistent storage when continuous management is required.
 

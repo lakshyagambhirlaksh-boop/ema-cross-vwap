@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from delta_client import tradeable_product
-from delta_strategy import RESOLUTIONS, ema20_pullback, fetch_candles, rsi_exit
+from delta_strategy import Candle, RESOLUTIONS, ema_adx_entry, ema_crossovers, fetch_candles, rsi, rsi_exit
 
 
 logger = logging.getLogger(__name__)
@@ -20,7 +20,8 @@ MAKER_DEADLINE = 19
 EMA_MAKER_SECONDS = 12
 EMA_MAKER_CHECKS = 5
 MAX_ORDER_REPLACEMENTS = 5
-FUTURES = ("BTCUSD", "ETHUSD")
+FUTURES = ("SNDKBUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD", "LTCUSD",
+           "AVAXUSD", "ADAUSD", "LINKUSD", "XAUTUSD")
 EMA_TIMEFRAME = "15 min"
 
 
@@ -52,7 +53,7 @@ class LiveStrategy:
         self.private = private
         self.public = public
         self.journal = journal
-        self.run_config = journal.with_suffix(".ema20.run.json")
+        self.run_config = journal.with_suffix(".ema921.run.json")
         self.lock = Lock()
         self.wake = Event()
         self.settings = json.loads(self.run_config.read_text()) if self.run_config.exists() else {}
@@ -76,7 +77,7 @@ class LiveStrategy:
         if (not isinstance(assets, list) or not assets or
                 any(symbol not in FUTURES for symbol in assets) or
                 type(lots) is not int or not 1 <= lots <= 2_147_483_647):
-            raise ValueError("Select BTCUSD or ETHUSD and enter a positive whole number of lots.")
+            raise ValueError("Select supported futures contracts and enter a positive whole number of lots.")
         self.call("GET", "/v2/positions/margined")
         products = {}
         for symbol in dict.fromkeys(assets):
@@ -173,6 +174,12 @@ class LiveStrategy:
             raise ValueError("Delta did not return a usable bid and ask.")
         return bid if side == "buy" else ask
 
+    def mark_price(self, symbol):
+        price = Decimal(str(self.public("/v2/tickers/" + symbol)["mark_price"]))
+        if not price.is_finite() or price <= 0:
+            raise ValueError("Delta did not return a usable mark price.")
+        return price
+
     def save_maker(self, symbol, trade, **changes):
         updated = {**trade, "maker": {**trade["maker"], **changes}}
         with self.lock:
@@ -212,6 +219,8 @@ class LiveStrategy:
 
     @staticmethod
     def entry_prefix(trade):
+        if trade.get("strategy") == "ema921":
+            return "ema921-entry-"
         if trade.get("strategy") == "ema20":
             return "ema20-entry-"
         return "bb-entry-" if trade.get("entry_target") else "ema-entry-"
@@ -242,7 +251,8 @@ class LiveStrategy:
             return
         if fallback:
             price = self.maker_quote(symbol, trade["side"])
-            if self.maker_price_is_safe(trade, price) and not int(self.position(trade["id"])["size"]):
+            mark_safe = trade.get("strategy") != "ema921" or self.maker_price_is_safe(trade, self.mark_price(symbol))
+            if mark_safe and self.maker_price_is_safe(trade, price) and not int(self.position(trade["id"])["size"]):
                 final["client_id"] = strategy_order_id(self.entry_prefix(trade))
                 with self.lock:
                     if self.maker_running(trade):
@@ -271,7 +281,7 @@ class LiveStrategy:
 
     def manage_maker(self, symbol, trade):
         maker = trade["maker"]
-        ema_entry = trade.get("strategy") == "ema20"
+        ema_entry = trade.get("strategy") in ("ema20", "ema921")
         max_checks = EMA_MAKER_CHECKS if ema_entry else MAKER_MAX_EDITS
         now = time.time()
         with self.lock:
@@ -335,7 +345,8 @@ class LiveStrategy:
             allowed = self.maker_running(trade)
         if not allowed or now >= maker["deadline"]:
             return
-        if not self.maker_price_is_safe(trade, price):
+        mark_safe = trade.get("strategy") != "ema921" or self.maker_price_is_safe(trade, self.mark_price(symbol))
+        if not mark_safe or not self.maker_price_is_safe(trade, price):
             if rejected:
                 self.finish_maker(symbol, trade, 0, False)
             else:
@@ -367,7 +378,8 @@ class LiveStrategy:
         tick = Decimal(trade["tick"])
         direction = 1 if size > 0 else -1
         risk = direction * (entry - stop)
-        target = ((entry + direction * Decimal("1.5") * risk) / tick).quantize(
+        ratio = Decimal("1.8" if size > 0 else "2.5") if trade.get("strategy") == "ema921" else Decimal("1.5")
+        target = ((entry + direction * ratio * risk) / tick).quantize(
             Decimal("1"), rounding=ROUND_HALF_UP) * tick
         if trade.get("entry_target"):
             target = self.entry_target_for_price(trade, entry)
@@ -494,8 +506,9 @@ class LiveStrategy:
                 self.start_limit_exit(symbol, trade, size, "ema-save-")
                 raise ValueError("Stop and target could not be saved. A reduce-only limit close was requested.")
             return
+        mark_strategy = trade.get("strategy") == "ema921"
         if trade.get("software_target"):
-            last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
+            last = self.mark_price(symbol) if mark_strategy else Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
             stop, target = Decimal(trade["stop"]), Decimal(trade["software_target"])
             stop_hit = last <= stop if size > 0 else last >= stop
             target_hit = last >= target if size > 0 else last <= target
@@ -510,12 +523,32 @@ class LiveStrategy:
         if trade.get("strategy") == "ema20":
             return
         seconds, _ = RESOLUTIONS[trade["timeframe"]]
+        if mark_strategy:
+            self.manage_mark_indicators(symbol, trade, size, now, seconds)
+            return
         traded = fetch_candles(self.public, symbol, trade["timeframe"], now)
         short_threshold = 25 if trade.get("entry_target") and trade["side"] == "sell" else 20
         if rsi_exit(traded, seconds, now, size, short_threshold=short_threshold):
             reason = "ema-rsi-"
             self.start_limit_exit(symbol, trade, size, reason)
             return
+
+    def manage_mark_indicators(self, symbol, trade, size, now, seconds):
+        candles = fetch_candles(self.public, "MARK:" + symbol, trade["timeframe"], now)
+        current = now // seconds * seconds
+        closed = [bar for bar in candles if bar.time < current]
+        if not closed or closed[-1].time != current - seconds:
+            return
+        opposite = "sell" if size > 0 else "buy"
+        if any(side == opposite and bar.time > trade["signal_time"]
+               for bar, side in zip(closed, ema_crossovers(closed))):
+            self.start_limit_exit(symbol, trade, size, "ema-reverse-")
+            return
+        mark = float(self.mark_price(symbol))
+        running = Candle(current, mark, mark, mark, mark, 0)
+        momentum = rsi([*closed, running])
+        if momentum is not None and (momentum >= 78 if size > 0 else momentum < 21):
+            self.start_limit_exit(symbol, trade, size, "ema-rsi-")
 
     def scan(self, symbol, settings, now):
         seconds = RESOLUTIONS[EMA_TIMEFRAME][0]
@@ -525,47 +558,38 @@ class LiveStrategy:
             started = self.started_at
             checked, setup = self.scans.get(symbol, (None, None))
         if checked != expected:
-            recent = fetch_candles(self.public, symbol, EMA_TIMEFRAME, now)
+            recent = fetch_candles(self.public, "MARK:" + symbol, EMA_TIMEFRAME, now)
             closed = [bar for bar in recent if bar.time < current]
             if not closed or closed[-1].time != expected:
                 return
-            signal = ema20_pullback(closed)
-            if signal and expected + seconds > started:
-                setup = signal
+            signal = ema_adx_entry(closed, seconds)
+            setup = signal if signal and signal[1].time + seconds > started else None
             with self.lock:
                 if not self.enabled or self.started_at != started:
                     return
                 self.scans[symbol] = expected, setup
         if not setup:
             return
-        side, signal = setup
-        expires = signal.time + 3 * seconds
+        side, signal, previous = setup
+        expires = current + seconds
         if now >= expires:
             self.discard_setup(symbol, started, expected)
-            return
-        recent = fetch_candles(self.public, symbol, EMA_TIMEFRAME, now, start=signal.time + seconds)
-        if not recent or recent[-1].time != current:
-            return
-        if any(bar.low <= signal.low if side == "buy" else bar.high >= signal.high for bar in recent):
-            self.discard_setup(symbol, started, expected)
-            return
-        last = Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
-        if not (last > Decimal(str(signal.high)) if side == "buy" else last < Decimal(str(signal.low))):
             return
         if int(self.position(settings["id"])["size"]):
             self.discard_setup(symbol, started, expected)
             return
         price = self.maker_quote(symbol, side)
-        stop = Decimal(str(signal.low if side == "buy" else signal.high))
-        if not (price > stop if side == "buy" else price < stop):
+        stop = Decimal(str(previous.low if side == "buy" else previous.high))
+        mark = self.mark_price(symbol)
+        if not (min(price, mark) > stop if side == "buy" else max(price, mark) < stop):
             self.discard_setup(symbol, started, expected)
             return
         with self.lock:
             submitted_at = time.time()
             if not self.enabled or self.started_at != started or submitted_at >= expires:
                 return
-            trade = {**self.settings[symbol], "strategy": "ema20", "side": side,
-                     "stop": str(stop), "client_id": strategy_order_id("ema20-entry-"),
+            trade = {**self.settings[symbol], "strategy": "ema921", "side": side,
+                     "stop": str(stop), "signal_time": signal.time, "client_id": strategy_order_id("ema921-entry-"),
                      "maker": {"deadline": submitted_at + EMA_MAKER_SECONDS,
                                "next_check": submitted_at + MAKER_INTERVAL, "checks": 0,
                                "run_started": started, "expires": expires}}

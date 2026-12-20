@@ -8,12 +8,11 @@ from pathlib import Path
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from delta_client import CONTRACTS, DELTA_OPENER, dated_futures, delta_request, public_delta, strategy_activity
-from delta_strategy import RESOLUTIONS
-from live_strategy import LiveStrategy
+from delta_client import DELTA_OPENER, delta_request, public_delta, strategy_activity
+from live_strategy import EMA_TIMEFRAME, FUTURES, LiveStrategy
 
 
-st.set_page_config(page_title="Delta Strategy Dashboard", layout="wide")
+st.set_page_config(page_title="EMA 9/21 ADX Futures Strategy", layout="wide")
 st.markdown(
     """
     <style>
@@ -127,14 +126,6 @@ def show_connection(credentials, refresh_controls):
         st.rerun()
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def available_contracts():
-    try:
-        return sorted(CONTRACTS | set(dated_futures()))
-    except (OSError, ValueError, TypeError):
-        return sorted(CONTRACTS)
-
-
 def select_all_contracts(symbols):
     for symbol in symbols:
         st.session_state[f"contract_{symbol}"] = st.session_state.select_all_contracts
@@ -236,16 +227,8 @@ if credentials and connected:
         pass
 
 with main, st.container(border=True, key="cloud-controls"):
-    st.title("Delta Strategy Dashboard")
-    with st.form("timeframe_form", border=False):
-        interval_col, submit_col, _ = st.columns([1, 1.7, 2], vertical_alignment="bottom")
-        with interval_col:
-            timeframe = st.selectbox("Timeframe", tuple(RESOLUTIONS), index=1)
-        with submit_col:
-            apply_timeframe = st.form_submit_button("Submit timeframe")
-        if apply_timeframe:
-            st.session_state.selected_timeframe = timeframe
-    st.caption(f"Selected timeframe · {st.session_state.get('selected_timeframe', '3 min')}")
+    st.title("EMA 9/21 ADX Futures Strategy")
+    st.caption(f"Mark Price · {EMA_TIMEFRAME}")
 
     st.subheader("Strategy controls")
     strategy_state = engine.status() if authorized else None
@@ -276,7 +259,7 @@ with main, st.container(border=True, key="cloud-controls"):
         st.caption("Live controls require Delta credentials and an access code in Streamlit Secrets.")
 
     st.subheader("Strategy contracts")
-    symbols = available_contracts()
+    symbols = FUTURES
     st.session_state.setdefault("select_all_contracts", True)
     for symbol in symbols:
         st.session_state.setdefault(f"contract_{symbol}", st.session_state.select_all_contracts)
@@ -298,7 +281,7 @@ with main, st.container(border=True, key="cloud-controls"):
     if start_clicked and authorized and connected:
         if selected:
             st.session_state.confirm_live_start = (
-                selected, st.session_state.get("selected_timeframe", "3 min"), lots,
+                selected, EMA_TIMEFRAME, lots,
             )
         else:
             st.warning("Select at least one contract.")
@@ -311,7 +294,7 @@ with main, st.container(border=True, key="cloud-controls"):
                 ready, problem, _ = connection_check(credentials)
                 if not ready:
                     raise ValueError(problem)
-                engine.start(contracts, interval, order_lots)
+                engine.start(contracts, order_lots)
             except (OSError, ValueError, KeyError, ArithmeticError) as error:
                 st.error(str(error))
             else:

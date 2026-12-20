@@ -24,19 +24,66 @@ class Candle:
     volume: float
 
 
-def ema20_pullback(closed):
-    if len(closed) < 23:
-        return None
-    average = closed[0].close
+def ema_values(candles, length):
+    if not candles:
+        return []
+    average = candles[0].close
     values = []
-    for candle in closed:
-        average += (candle.close - average) * (2 / 21)
+    for candle in candles:
+        average += (candle.close - average) * (2 / (length + 1))
         values.append(average)
-    signal = closed[-1]
-    if values[-1] > values[-4] and signal.low <= average < signal.close:
-        return "buy", signal
-    if values[-1] < values[-4] and signal.high >= average > signal.close:
-        return "sell", signal
+    return values
+
+
+def ema_crossovers(candles):
+    differences = [fast - slow for fast, slow in zip(ema_values(candles, 9), ema_values(candles, 21))]
+    return [None] + ["buy" if previous <= 0 < current else
+                     "sell" if previous >= 0 > current else None
+                     for previous, current in zip(differences, differences[1:])]
+
+
+def adx_values(candles, length=14):
+    """Wilder's directional movement and ADX, aligned to each candle."""
+    ranges, positives, negatives = [], [], []
+    for previous, current in zip(candles, candles[1:]):
+        up, down = current.high - previous.high, previous.low - current.low
+        ranges.append(max(current.high - current.low, abs(current.high - previous.close),
+                          abs(current.low - previous.close)))
+        positives.append(up if up > down and up > 0 else 0)
+        negatives.append(down if down > up and down > 0 else 0)
+    values = [None] * len(candles)
+    if len(ranges) < 2 * length - 1:
+        return values
+    tr, plus, minus = (sum(series[:length]) for series in (ranges, positives, negatives))
+    dx = []
+    average = None
+    for index in range(length - 1, len(ranges)):
+        if index >= length:
+            tr += ranges[index] - tr / length
+            plus += positives[index] - plus / length
+            minus += negatives[index] - minus / length
+        dx.append(100 * abs(plus - minus) / (plus + minus) if tr and plus + minus else 0)
+        if len(dx) == length:
+            average = mean(dx)
+        elif average is not None:
+            average += (dx[-1] - average) / length
+        values[index + 1] = average
+    return values
+
+
+def ema_adx_entry(closed, seconds):
+    """Return a crossover only on the first eligible closed candle."""
+    if len(closed) < 34 or any(b.time - a.time != seconds for a, b in zip(closed[-7:], closed[-6:])):
+        return None
+    crosses, adx = ema_crossovers(closed), adx_values(closed)
+    latest = len(closed) - 1
+    for index in range(latest, latest - 4, -1):
+        if not crosses[index]:
+            continue
+        qualifying = [i for i in range(index - 3, latest + 1) if adx[i] is not None and adx[i] >= 26]
+        if qualifying and max(index, qualifying[0]) == latest:
+            return crosses[index], closed[index], closed[index - 1]
+        return None
     return None
 
 
