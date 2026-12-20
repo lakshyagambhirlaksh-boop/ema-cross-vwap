@@ -1,6 +1,7 @@
 """Evaluate the EMA/VWAP rules on Delta India candle data."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 from statistics import mean, pstdev
 from urllib.parse import urlencode
 
@@ -84,6 +85,27 @@ def ema_adx_entry(closed, seconds):
         if qualifying and max(index, qualifying[0]) == latest:
             return crosses[index], closed[index], closed[index - 1]
         return None
+    return None
+
+
+def stop_candidates(closed, side, signal_time):
+    """Prior candle extremes, newest first, starting before the crossover."""
+    return list(dict.fromkeys(str(bar.low if side == "buy" else bar.high)
+                             for bar in reversed(closed) if bar.time < signal_time))
+
+
+def stop_in_range(side, price, stop):
+    if not price.is_finite() or not stop.is_finite() or price <= 0 or stop <= 0:
+        return False
+    distance = price - stop if side == "buy" else stop - price
+    return price * Decimal("0.002") <= distance <= price * Decimal("0.0045")
+
+
+def select_stop(candidates, side, *prices):
+    for candidate in candidates:
+        stop = Decimal(candidate)
+        if all(stop_in_range(side, price, stop) for price in prices):
+            return stop
     return None
 
 

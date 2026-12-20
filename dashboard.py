@@ -16,7 +16,7 @@ from urllib.error import URLError
 from uuid import uuid4
 
 from delta_strategy import (
-    RESOLUTIONS, adx_values, ema_adx_entry, ema_values, fetch_candles, rsi,
+    RESOLUTIONS, adx_values, ema_adx_entry, ema_values, fetch_candles, rsi, select_stop, stop_candidates,
 )
 from delta_client import (
     CONTRACTS, DELTA_OPENER, delta_request,
@@ -194,6 +194,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     raise ValueError("No closed candles.")
                 candle = closed[-1]
                 signal = ema_adx_entry(closed, seconds)
+                stop = None
+                if signal:
+                    side, crossover, _ = signal
+                    stop = select_stop(stop_candidates(closed, side, crossover.time), side,
+                                       STRATEGY.mark_price(symbol), STRATEGY.maker_quote(symbol, side))
                 positions = delta_request("GET", "/v2/positions/margined")
             except (OSError, ValueError, KeyError):
                 self.send_json(502, {"message": "Unable to read Delta strategy data."})
@@ -204,7 +209,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "ema21": ema_values(closed, 21)[-1], "adx": adx_values(closed)[-1],
                 "mark_candle_available": True,
                 "entry_setup": {"side": signal[0], "signal_time": signal[1].time,
-                                "stop_loss": signal[2].low if signal[0] == "buy" else signal[2].high} if signal else None,
+                                "stop_loss": str(stop)} if stop is not None else None,
                 "positions_readable": positions.get("success") is True,
             })
             return

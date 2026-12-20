@@ -10,7 +10,8 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from delta_client import tradeable_product
-from delta_strategy import Candle, RESOLUTIONS, ema_adx_entry, ema_crossovers, fetch_candles, rsi, rsi_exit
+from delta_strategy import (Candle, RESOLUTIONS, ema_adx_entry, ema_crossovers, fetch_candles,
+                            rsi, rsi_exit, select_stop, stop_candidates, stop_in_range)
 
 
 logger = logging.getLogger(__name__)
@@ -236,6 +237,8 @@ class LiveStrategy:
 
     def maker_price_is_safe(self, trade, price):
         stop = Decimal(trade["stop"])
+        if trade.get("stop_candidates"):
+            return stop_in_range(trade["side"], price, stop)
         if trade.get("entry_target"):
             target = self.entry_target_for_price(trade, price)
             return stop < price < target if trade["side"] == "buy" else target < price < stop
@@ -375,6 +378,10 @@ class LiveStrategy:
     def protect(self, symbol, trade, size, position):
         entry = Decimal(str(position["entry_price"]))
         stop = Decimal(trade["stop"])
+        if trade.get("stop_candidates"):
+            stop = select_stop(trade["stop_candidates"], trade["side"], entry)
+            if stop is None:
+                raise ValueError("Entry fill has no candle stop within 0.20%–0.45%.")
         tick = Decimal(trade["tick"])
         direction = 1 if size > 0 else -1
         risk = direction * (entry - stop)
@@ -386,7 +393,8 @@ class LiveStrategy:
         if risk <= 0 or direction * (target - entry) <= 0 or target <= 0:
             raise ValueError("Fill was outside the valid stop range.")
         with self.lock:
-            self.save_trade(symbol, {**trade, "protected": True, "software_target": format(target, "f")})
+            self.save_trade(symbol, {**trade, "stop": format(stop, "f"), "protected": True,
+                                     "software_target": format(target, "f")})
 
     def cancel_target_order(self, trade):
         client_id = trade.get("target_client_id")
@@ -563,14 +571,17 @@ class LiveStrategy:
             if not closed or closed[-1].time != expected:
                 return
             signal = ema_adx_entry(closed, seconds)
-            setup = signal if signal and signal[1].time + seconds > started else None
+            setup = None
+            if signal and signal[1].time + seconds > started:
+                side, crossover, _ = signal
+                setup = side, crossover, stop_candidates(closed, side, crossover.time)
             with self.lock:
                 if not self.enabled or self.started_at != started:
                     return
                 self.scans[symbol] = expected, setup
         if not setup:
             return
-        side, signal, previous = setup
+        side, signal, candidates = setup
         expires = current + seconds
         if now >= expires:
             self.discard_setup(symbol, started, expected)
@@ -579,9 +590,9 @@ class LiveStrategy:
             self.discard_setup(symbol, started, expected)
             return
         price = self.maker_quote(symbol, side)
-        stop = Decimal(str(previous.low if side == "buy" else previous.high))
         mark = self.mark_price(symbol)
-        if not (min(price, mark) > stop if side == "buy" else max(price, mark) < stop):
+        stop = select_stop(candidates, side, mark, price)
+        if stop is None:
             self.discard_setup(symbol, started, expected)
             return
         with self.lock:
@@ -589,7 +600,8 @@ class LiveStrategy:
             if not self.enabled or self.started_at != started or submitted_at >= expires:
                 return
             trade = {**self.settings[symbol], "strategy": "ema921", "side": side,
-                     "stop": str(stop), "signal_time": signal.time, "client_id": strategy_order_id("ema921-entry-"),
+                     "stop": str(stop), "stop_candidates": candidates,
+                     "signal_time": signal.time, "client_id": strategy_order_id("ema921-entry-"),
                      "maker": {"deadline": submitted_at + EMA_MAKER_SECONDS,
                                "next_check": submitted_at + MAKER_INTERVAL, "checks": 0,
                                "run_started": started, "expires": expires}}
