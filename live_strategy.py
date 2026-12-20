@@ -381,7 +381,7 @@ class LiveStrategy:
         if trade.get("stop_candidates"):
             stop = select_stop(trade["stop_candidates"], trade["side"], entry)
             if stop is None:
-                raise ValueError("Entry fill has no candle stop within 0.20%–0.45%.")
+                raise ValueError("Entry fill has no candle stop within 0.20%–0.70%.")
         tick = Decimal(trade["tick"])
         direction = 1 if size > 0 else -1
         risk = direction * (entry - stop)

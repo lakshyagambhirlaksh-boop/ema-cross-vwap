@@ -89,16 +89,17 @@ def ema_adx_entry(closed, seconds):
 
 
 def stop_candidates(closed, side, signal_time):
-    """Prior candle extremes, newest first, starting before the crossover."""
+    """The five candles before the crossover, newest first."""
+    preceding = [bar for bar in closed if bar.time < signal_time][-5:]
     return list(dict.fromkeys(str(bar.low if side == "buy" else bar.high)
-                             for bar in reversed(closed) if bar.time < signal_time))
+                             for bar in reversed(preceding)))
 
 
 def stop_in_range(side, price, stop):
     if not price.is_finite() or not stop.is_finite() or price <= 0 or stop <= 0:
         return False
     distance = price - stop if side == "buy" else stop - price
-    return price * Decimal("0.002") <= distance <= price * Decimal("0.0045")
+    return price * Decimal("0.002") <= distance <= price * Decimal("0.007")
 
 
 def select_stop(candidates, side, *prices):
