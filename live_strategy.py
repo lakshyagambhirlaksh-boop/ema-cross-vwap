@@ -19,6 +19,7 @@ MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
 EMA_MAKER_SECONDS = 12
 EMA_MAKER_CHECKS = 5
+PROTECTION_DELAY = 10
 MAX_ORDER_REPLACEMENTS = 5
 FUTURES = ("SNDKBUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD", "LTCUSD",
            "AVAXUSD", "ADAUSD", "LINKUSD", "XAUTUSD")
@@ -390,7 +391,38 @@ class LiveStrategy:
             raise ValueError("Fill was outside the valid stop range.")
         with self.lock:
             self.save_trade(symbol, {**trade, "stop": format(stop, "f"), "protected": True,
-                                     "software_target": format(target, "f")})
+                                     "software_target": format(target, "f"),
+                                     "protection_due": time.time() + PROTECTION_DELAY,
+                                     "protection_size": abs(size)})
+
+    def place_protection_order(self, symbol, trade, order_kind, trigger_price):
+        side = "sell" if trade["side"] == "buy" else "buy"
+        client_id = trade.get(order_kind + "_client_id") or strategy_order_id(
+            "ema-sl-" if order_kind == "stop" else "ema-tp-"
+        )
+        trade = {**trade, order_kind + "_client_id": client_id}
+        with self.lock:
+            self.save_trade(symbol, trade)
+        self.call("POST", "/v2/orders", {
+            "product_id": trade["id"], "product_symbol": symbol,
+            "side": side, "size": trade["protection_size"],
+            "order_type": "limit_order", "limit_price": format(trigger_price, "f"),
+            "stop_order_type": "stop_loss_order" if order_kind == "stop" else "take_profit_order",
+            "stop_price": format(trigger_price, "f"), "stop_trigger_method": "mark_price",
+            "time_in_force": "gtc", "reduce_only": True, "client_order_id": client_id,
+        })
+
+    def ensure_protection_orders(self, symbol, trade):
+        if time.time() < trade.get("protection_due", 0):
+            return
+        if not trade.get("stop_client_id"):
+            self.place_protection_order(symbol, trade, "stop", Decimal(trade["stop"]))
+            trade = self.trades[symbol]
+        if not trade.get("target_client_id"):
+            self.place_protection_order(symbol, trade, "target", Decimal(trade["software_target"]))
+            trade = self.trades[symbol]
+        with self.lock:
+            self.save_trade(symbol, {**trade, "protection_due": None})
 
     def cancel_target_order(self, trade):
         client_id = trade.get("target_client_id")
@@ -479,8 +511,9 @@ class LiveStrategy:
         position = self.position(trade["id"])
         size = int(position["size"])
         if not size:
-            if not self.cancel_target_order(trade):
-                return
+            for key in ("stop_client_id", "target_client_id"):
+                if not self.cancel_target_order({**trade, "target_client_id": trade.get(key)}):
+                    return
             if not trade.get("filled"):
                 # An ambiguous entry is resolved by its exchange client ID before clearing it.
                 order = self.find_order(trade["id"], trade["client_id"])
@@ -510,8 +543,11 @@ class LiveStrategy:
                 self.start_limit_exit(symbol, trade, size, "ema-save-")
                 raise ValueError("Stop and target could not be saved. A reduce-only limit close was requested.")
             return
+        if trade.get("protection_due") is not None:
+            self.ensure_protection_orders(symbol, trade)
+            return
         mark_strategy = trade.get("strategy") == "ema921"
-        if trade.get("software_target"):
+        if trade.get("software_target") and not trade.get("stop_client_id"):
             last = self.mark_price(symbol) if mark_strategy else Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
             stop, target = Decimal(trade["stop"]), Decimal(trade["software_target"])
             stop_hit = last <= stop if size > 0 else last >= stop
