@@ -571,14 +571,14 @@ class LiveStrategy:
             setup = None
             if signal and signal[1].time + seconds > started:
                 side, crossover, _ = signal
-                setup = side, crossover, closed[-2]
+                setup = side, crossover
             with self.lock:
                 if not self.enabled or self.started_at != started:
                     return
                 self.scans[symbol] = expected, setup
         if not setup:
             return
-        side, signal, stop_candle = setup
+        side, signal = setup
         expires = current + seconds
         if now >= expires:
             self.discard_setup(symbol, started, expected)
@@ -588,7 +588,9 @@ class LiveStrategy:
             return
         price = self.maker_quote(symbol, side)
         mark = self.mark_price(symbol)
-        stop = Decimal(str(stop_candle.low if side == "buy" else stop_candle.high))
+        stop_candles = closed[-3:]
+        stop = Decimal(str(min(bar.low for bar in stop_candles) if side == "buy"
+                               else max(bar.high for bar in stop_candles)))
         if not (min(price, mark) > stop if side == "buy" else max(price, mark) < stop):
             self.discard_setup(symbol, started, expected)
             return

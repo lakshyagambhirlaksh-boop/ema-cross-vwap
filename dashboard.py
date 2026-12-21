@@ -196,8 +196,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 signal = ema_adx_entry(closed, seconds)
                 stop = None
                 if signal:
-                    side, crossover, previous = signal
-                    stop = previous.low if side == "buy" else previous.high
+                    side, crossover, _ = signal
+                    stop_candles = closed[-3:]
+                    stop = min(bar.low for bar in stop_candles) if side == "buy" else max(
+                        bar.high for bar in stop_candles
+                    )
                 positions = delta_request("GET", "/v2/positions/margined")
             except (OSError, ValueError, KeyError):
                 self.send_json(502, {"message": "Unable to read Delta strategy data."})
