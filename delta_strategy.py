@@ -77,13 +77,21 @@ def ema_adx_entry(closed, seconds):
     if len(closed) < 34 or any(b.time - a.time != seconds for a, b in zip(closed[-7:], closed[-6:])):
         return None
     crosses, adx = ema_crossovers(closed), adx_values(closed)
+    middle = [bollinger_bands(closed[:index + 1])[0] for index in range(len(closed))]
     latest = len(closed) - 1
     for index in range(latest, latest - 4, -1):
-        if not crosses[index]:
+        side = crosses[index]
+        if not side:
             continue
-        qualifying = [i for i in range(index - 3, latest + 1) if adx[i] is not None and adx[i] >= 22]
-        if qualifying and max(index, qualifying[0]) == latest:
-            return crosses[index], closed[index], closed[index - 1]
+        window_start, window_end = max(1, index - 3), min(len(closed) - 1, index + 3)
+        adx_qualifies = any(adx[i] is not None and adx[i] >= 22
+                            for i in range(window_start, window_end + 1))
+        band_crosses = [i for i in range(window_start, window_end + 1)
+                        if middle[i] is not None and middle[i - 1] is not None and
+                        (closed[i - 1].close <= middle[i - 1] < closed[i].close if side == "buy"
+                         else closed[i - 1].close >= middle[i - 1] > closed[i].close)]
+        if adx_qualifies and band_crosses and max(index, min(band_crosses)) == latest:
+            return side, closed[index], closed[index - 1]
         return None
     return None
 
