@@ -85,7 +85,7 @@ class IPv4HTTPSHandler(HTTPSHandler):
 DELTA_OPENER = build_opener(ProxyHandler({}), IPv4HTTPSHandler())
 
 
-def delta_request(method, path, order=None, *, credentials=None, timeout=10):
+def delta_request(method, path, order=None, *, credentials=None, timeout=10, retry_signature=True):
     if credentials is None:
         names = ("DELTA_API_KEY", "DELTA_API_SECRET")
         credentials = tuple(os.environ.get(name) for name in names)
@@ -114,9 +114,14 @@ def delta_request(method, path, order=None, *, credentials=None, timeout=10):
             return json.load(response)
     except HTTPError as error:
         try:
-            return json.load(error)
+            response = json.load(error)
         except ValueError:
-            return {"success": False, "error": {"code": f"HTTP {error.code}"}}
+            response = {"success": False, "error": {"code": f"HTTP {error.code}"}}
+        if (retry_signature and method == "GET"
+                and (response.get("error") or {}).get("code") == "expired_signature"):
+            return delta_request(method, path, credentials=credentials, timeout=timeout,
+                                 retry_signature=False)
+        return response
 
 
 def public_delta(path):
