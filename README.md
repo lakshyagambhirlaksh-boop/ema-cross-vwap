@@ -16,7 +16,7 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 ## Trading rules
 
 - EMA 9 crossing above EMA 21 on a completed candle signals a long. Crossing below signals a short.
-- ADX (14) must be at least 26 on any of the three preceding candles, the crossover candle, or the next three completed candles. Entry is attempted when the crossover and ADX first qualify. A newer opposite crossover replaces the setup.
+- ADX (14) must be at least 22 on any of the three preceding candles, the crossover candle, or the next three completed candles. Entry is attempted when the crossover and ADX first qualify. A newer opposite crossover replaces the setup.
 - The stop-loss uses the most recent candle among the five preceding the crossover whose low (long) or high (short) is 0.20%–0.70% from entry. An entry qualifies when any of those five candles has an eligible stop. It rechecks the range against the actual fill and requests a reduce-only exit if no qualifying stop remains. Targets use the actual fill and selected stop distance at 1.8R for longs and 2.5R for shorts, rounded to the contract tick.
 - Running-candle RSI (14) triggers an exit at 78 or above for longs and below 21 for shorts. A confirmed reverse EMA crossover also triggers an exit.
 - Signals, RSI and stop/target monitoring use Delta Mark Price. Order placement uses the best bid and ask.

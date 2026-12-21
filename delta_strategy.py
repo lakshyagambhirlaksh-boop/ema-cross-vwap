@@ -81,7 +81,7 @@ def ema_adx_entry(closed, seconds):
     for index in range(latest, latest - 4, -1):
         if not crosses[index]:
             continue
-        qualifying = [i for i in range(index - 3, latest + 1) if adx[i] is not None and adx[i] >= 26]
+        qualifying = [i for i in range(index - 3, latest + 1) if adx[i] is not None and adx[i] >= 22]
         if qualifying and max(index, qualifying[0]) == latest:
             return crosses[index], closed[index], closed[index - 1]
         return None
