@@ -9,6 +9,7 @@ import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
 from delta_client import DELTA_OPENER, delta_request, public_delta, strategy_activity
+from delta_strategy import RESOLUTIONS
 from live_strategy import EMA_TIMEFRAME, FUTURES, LiveStrategy
 
 
@@ -228,11 +229,16 @@ if credentials and connected:
 
 with main, st.container(border=True, key="cloud-controls"):
     st.title("EMA 9/21 ADX Futures Strategy")
-    st.caption(f"Mark Price · {EMA_TIMEFRAME}")
-
-    st.subheader("Strategy controls")
     strategy_state = engine.status() if authorized else None
     running = bool(strategy_state and strategy_state["running"])
+    st.caption("Mark Price")
+    if running:
+        st.session_state.selected_timeframe = strategy_state["timeframe"]
+    timeframe = st.selectbox("Timeframe", tuple(RESOLUTIONS), index=tuple(RESOLUTIONS).index(EMA_TIMEFRAME),
+                             key="selected_timeframe", disabled=running)
+    st.caption(f"{'Live' if running else 'Selected'} timeframe · {timeframe}")
+
+    st.subheader("Strategy controls")
     start_col, stop_col, lots_col = st.columns([1, 1, 2], vertical_alignment="bottom")
     with start_col:
         start_clicked = st.button("Start strategy", disabled=not authorized or not connected or running)
@@ -281,7 +287,7 @@ with main, st.container(border=True, key="cloud-controls"):
     if start_clicked and authorized and connected:
         if selected:
             st.session_state.confirm_live_start = (
-                selected, EMA_TIMEFRAME, lots,
+                selected, timeframe, lots,
             )
         else:
             st.warning("Select at least one contract.")
@@ -294,7 +300,7 @@ with main, st.container(border=True, key="cloud-controls"):
                 ready, problem, _ = connection_check(credentials)
                 if not ready:
                     raise ValueError(problem)
-                engine.start(contracts, order_lots)
+                engine.start(contracts, order_lots, interval)
             except (OSError, ValueError, KeyError, ArithmeticError) as error:
                 st.error(str(error))
             else:

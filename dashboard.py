@@ -81,7 +81,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             try:
                 if not isinstance(data, dict):
                     raise ValueError("Invalid options settings.")
-                STRATEGY.start(data.get("contracts"), data.get("lots"))
+                STRATEGY.start(data.get("contracts"), data.get("lots"), data.get("timeframe", EMA_TIMEFRAME))
             except (ValueError, OSError) as error:
                 self.send_json(409, {"message": str(error)})
             else:
@@ -180,8 +180,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/strategy-check":
             query = parse_qs(parsed.query)
             symbol = query.get("contract", ["XAUTUSD"])[0]
-            timeframe = query.get("timeframe", [EMA_TIMEFRAME])[0]
-            if symbol not in FUTURES or timeframe != EMA_TIMEFRAME:
+            timeframe = query.get("timeframe", [STRATEGY.status()["timeframe"]])[0]
+            if symbol not in FUTURES or timeframe not in RESOLUTIONS:
                 self.send_json(400, {"message": "Invalid contract or timeframe."})
                 return
             now = int(time.time())

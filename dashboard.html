@@ -72,7 +72,7 @@
       font: inherit;
     }
     button { cursor: pointer; }
-    button:disabled { opacity: .5; cursor: default; }
+    button:disabled, select:disabled { opacity: .65; cursor: default; }
     button[type="submit"], #start { background: #155a56; }
     #quantity { width: 7rem; appearance: textfield; }
     #quantity::-webkit-inner-spin-button,
@@ -91,7 +91,22 @@
   <div class="layout">
   <main>
     <h1>EMA 9/21 ADX Futures Strategy</h1>
-    <p>Mark Price · 15 min</p>
+    <p>Mark Price</p>
+    <div class="controls">
+      <label>Timeframe
+        <select id="timeframe" disabled>
+          <option value="1 min">1 min</option>
+          <option value="3 min">3 min</option>
+          <option value="5 min">5 min</option>
+          <option value="10 min">10 min</option>
+          <option value="15 min" selected>15 min</option>
+          <option value="30 min">30 min</option>
+          <option value="1 hr">1 hr</option>
+        </select>
+      </label>
+      <button type="button" id="save-timeframe" disabled>Submit timeframe</button>
+    </div>
+    <p id="timeframe-status" role="status">Selected timeframe · 15 min</p>
     <section>
       <h2>Strategy controls</h2>
       <div class="controls">
@@ -232,6 +247,27 @@
 
     const start = document.querySelector("#start");
     const stop = document.querySelector("#stop");
+    const timeframe = document.querySelector("#timeframe");
+    const saveTimeframe = document.querySelector("#save-timeframe");
+    const timeframeStatus = document.querySelector("#timeframe-status");
+    const timeframeKey = "delta-ema921-timeframe";
+    const allowedTimeframes = new Set([...timeframe.options].map(option => option.value));
+    try {
+      const savedTimeframe = localStorage.getItem(timeframeKey);
+      if (allowedTimeframes.has(savedTimeframe)) timeframe.value = savedTimeframe;
+    } catch {}
+    function showSelectedTimeframe() {
+      timeframeStatus.textContent = "Selected timeframe · " + timeframe.value;
+    }
+    function rememberTimeframe() {
+      try { localStorage.setItem(timeframeKey, timeframe.value); } catch {}
+    }
+    showSelectedTimeframe();
+    timeframe.addEventListener("change", showSelectedTimeframe);
+    saveTimeframe.addEventListener("click", () => {
+      rememberTimeframe();
+      showSelectedTimeframe();
+    });
     const status = document.querySelector("#strategy-status");
     const form = document.querySelector("#contract-form");
     const contractStatus = document.querySelector("#contract-status");
@@ -268,6 +304,14 @@
     function showStrategyState(state) {
       start.disabled = state.running || state.entry_available === false;
       stop.disabled = !state.running;
+      timeframe.disabled = saveTimeframe.disabled = state.running;
+      if (state.running && allowedTimeframes.has(state.timeframe)) {
+        timeframe.value = state.timeframe;
+        rememberTimeframe();
+        timeframeStatus.textContent = "Live timeframe · " + state.timeframe;
+      } else {
+        showSelectedTimeframe();
+      }
       status.textContent = state.entry_available === false ? "Options setup pending" :
         state.running ? "Running live" : "Entries stopped";
       const errors = Object.entries(state.errors);
@@ -295,6 +339,7 @@
       strategyRequestPending = true;
       strategyActionVersion++;
       start.disabled = stop.disabled = true;
+      timeframe.disabled = saveTimeframe.disabled = true;
       const button = action === "start" ? start : stop;
       const buttonLabel = button.textContent;
       button.textContent = action === "start" ? "Starting…" : "Stopping…";
@@ -331,8 +376,9 @@
         return;
       }
       if (window.confirm("Start live strategy on " + contracts.join(", ") + "? " +
-          lots + " lot(s) per contract.")) {
-        controlStrategy("start", { contracts, lots });
+          timeframe.value + " · " + lots + " lot(s) per contract.")) {
+        rememberTimeframe();
+        controlStrategy("start", { contracts, lots, timeframe: timeframe.value });
       }
     });
     stop.addEventListener("click", () => controlStrategy("stop"));

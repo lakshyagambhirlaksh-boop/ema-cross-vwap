@@ -74,17 +74,19 @@ class LiveStrategy:
             write_state(self.run_config, {})
         self.wake.set()
 
-    def start(self, assets, lots):
+    def start(self, assets, lots, timeframe=EMA_TIMEFRAME):
         if (not isinstance(assets, list) or not assets or
                 any(symbol not in FUTURES for symbol in assets) or
                 type(lots) is not int or not 1 <= lots <= 2_147_483_647):
             raise ValueError("Select supported futures contracts and enter a positive whole number of lots.")
+        if not isinstance(timeframe, str) or timeframe not in RESOLUTIONS:
+            raise ValueError("Select a supported timeframe.")
         self.call("GET", "/v2/positions/margined")
         products = {}
         for symbol in dict.fromkeys(assets):
             product = tradeable_product(self.public, symbol)
             products[symbol] = {"id": int(product["id"]), "tick": str(product["tick_size"]),
-                                "timeframe": EMA_TIMEFRAME, "lots": lots}
+                                "timeframe": timeframe, "lots": lots}
         with self.lock:
             if self.enabled:
                 raise ValueError("Stop new entries before changing strategy settings.")
@@ -137,8 +139,9 @@ class LiveStrategy:
 
     def status(self):
         with self.lock:
+            timeframe = next(iter(self.settings.values()), {}).get("timeframe", EMA_TIMEFRAME)
             return {"running": self.enabled, "positions": len(self.trades), "errors": dict(self.errors),
-                    "timeframe": EMA_TIMEFRAME, "entry_available": True}
+                    "timeframe": timeframe, "entry_available": True}
 
     def save_trade(self, symbol, trade):
         # Called with the lock held. Persist before sending an entry.
@@ -559,14 +562,15 @@ class LiveStrategy:
             self.start_limit_exit(symbol, trade, size, "ema-rsi-")
 
     def scan(self, symbol, settings, now):
-        seconds = RESOLUTIONS[EMA_TIMEFRAME][0]
+        timeframe = settings["timeframe"]
+        seconds = RESOLUTIONS[timeframe][0]
         current = now // seconds * seconds
         expected = current - seconds
         with self.lock:
             started = self.started_at
             checked, setup = self.scans.get(symbol, (None, None))
         if checked != expected:
-            recent = fetch_candles(self.public, "MARK:" + symbol, EMA_TIMEFRAME, now)
+            recent = fetch_candles(self.public, "MARK:" + symbol, timeframe, now)
             closed = [bar for bar in recent if bar.time < current]
             if not closed or closed[-1].time != expected:
                 return

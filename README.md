@@ -1,6 +1,6 @@
 # EMA 9/21 ADX Futures Strategy
 
-The VPS scans ten selected Delta perpetual futures on 15-minute Mark Price candles after **Start strategy**.
+The VPS scans the selected Delta perpetual futures on Mark Price candles after **Start strategy**. Choose 1, 3, 5, 10, 15 or 30 minutes, or 1 hour. The default is 15 minutes, and the active timeframe is locked until new entries are stopped.
 
 ## Run locally
 
