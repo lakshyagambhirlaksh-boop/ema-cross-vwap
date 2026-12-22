@@ -137,6 +137,11 @@
             <label><input type="checkbox" name="contract" value="ADAUSD" checked> ADAUSD</label>
             <label><input type="checkbox" name="contract" value="LINKUSD" checked> LINKUSD</label>
             <label><input type="checkbox" name="contract" value="XAUTUSD" checked> XAUTUSD</label>
+            <label><input type="checkbox" name="contract" value="BTCUSD" checked> BTCUSD</label>
+            <label><input type="checkbox" name="contract" value="BCHUSD" checked> BCHUSD</label>
+            <label><input type="checkbox" name="contract" value="SUIUSD" checked> SUIUSD</label>
+            <label><input type="checkbox" name="contract" value="TRXUSD" checked> TRXUSD</label>
+            <label><input type="checkbox" name="contract" value="DOTUSD" checked> DOTUSD</label>
           </div>
         </fieldset>
         <button type="submit">Save contract selection</button>
@@ -396,12 +401,16 @@
       if (saved && Array.isArray(saved.contracts)) {
         const availableContracts = new Set(contractInputs.map(input => input.value));
         savedContracts = [...new Set(saved.contracts.filter(symbol => availableContracts.has(symbol)))];
+        for (const symbol of ["BTCUSD", "BCHUSD", "SUIUSD", "TRXUSD", "DOTUSD"]) {
+          if (availableContracts.has(symbol) && !savedContracts.includes(symbol)) savedContracts.push(symbol);
+        }
         for (const input of contractInputs) input.checked = savedContracts.includes(input.value);
         updateContractSelection();
         if (Number.isSafeInteger(saved.lots) && saved.lots > 0) {
           quantity.value = saved.lots;
           showSavedContracts(savedContracts.length, saved.lots);
         }
+        localStorage.setItem(contractSettingsKey, JSON.stringify({ contracts: savedContracts, lots: saved.lots }));
       }
     } catch {
       contractStatus.textContent = "Saved selection is unavailable.";
