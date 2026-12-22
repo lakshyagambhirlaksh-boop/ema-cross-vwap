@@ -393,7 +393,10 @@ class LiveStrategy:
         tick = Decimal(trade["tick"])
         direction = 1 if size > 0 else -1
         risk = direction * (entry - stop)
-        ratio = Decimal("1.8" if size > 0 else "2.5") if trade.get("strategy") in ("ema921", "ema921_eth") else Decimal("1.5")
+        if trade.get("strategy") == "ema921":
+            ratio = Decimal("1.2" if size > 0 else "1.5")
+        else:
+            ratio = Decimal("1.5")
         target = ((entry + direction * ratio * risk) / tick).quantize(
             Decimal("1"), rounding=ROUND_HALF_UP) * tick
         if trade.get("entry_target"):
