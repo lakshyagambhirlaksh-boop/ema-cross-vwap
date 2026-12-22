@@ -15,13 +15,12 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 
 ## Trading rules
 
-- For ETHUSD, EMA 9 crossing above EMA 21 on a completed candle signals a long, and crossing below signals a short. ETH uses no Bollinger entry condition. Other contracts require the EMA crossover and Bollinger middle-line cross within the seven-candle setup window.
+- For ETHUSD, EMA 9 crossing above EMA 21 on a completed candle signals a long, and crossing below signals a short. When Start is clicked, ETH immediately checks the latest completed crossover in the loaded Delta candle history and attempts an entry in that direction if the EMA lines still agree. After an RSI exit, it waits for a new crossover. ETH uses no Bollinger entry condition. Other contracts require the EMA crossover and Bollinger middle-line cross within the seven-candle setup window.
 - EMA 9/21 crossover and a Bollinger middle-line cross must both occur within the seven-candle setup window. Entry is attempted when both conditions qualify. A newer opposite crossover replaces the setup.
 - For contracts other than ETH, the stop-loss is the lowest low of the latest three completed candles for longs and the highest high for shorts. Targets use the actual fill and stop distance at 1.8R for longs and 2.5R for shorts, rounded to the contract tick. Ten seconds after a confirmed fill, the bot places a reduce-only conditional stop-loss limit order and a separate reduce-only target limit order on Delta.
 - ETH has no stop-loss or target order. It stays open until running-candle RSI (14) reaches 73 or higher for a long or falls below 23 for a short. An opposite EMA crossover does not close ETH. After an RSI exit, it waits for a new EMA 9/21 crossover before entering again.
 - Other contracts exit at running-candle RSI 78 or higher for longs and below 21 for shorts. A confirmed reverse EMA crossover also triggers an exit.
 - Signals, RSI and stop/target monitoring use Delta Mark Price. Order placement uses the best bid and ask.
-- ETH keeps the existing three-candle stop, risk/reward target, and opposite-crossover exit rules; only its entry filter and RSI exit thresholds differ.
 - Entries start with a post-only maker limit, checked and repriced at two-second intervals up to five times. After 12 seconds a market fallback can be attempted after confirmed cancellation with no fills, while the entry remains valid. A partial fill cancels the remainder and manages the filled lots.
 - Software-managed exits use reduce-only post-only limits with repricing for up to 20 seconds. The last limit stays resting after that window, and the position stays open until the exit fills. Keep the engine online.
 

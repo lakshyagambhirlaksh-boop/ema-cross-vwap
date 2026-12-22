@@ -11,7 +11,8 @@ from uuid import uuid4
 
 from delta_client import tradeable_product
 from delta_strategy import (
-    Candle, RESOLUTIONS, ema_bb_entry, ema_crossovers, ema_only_entry, fetch_candles, rsi, rsi_exit,
+    Candle, RESOLUTIONS, ema_bb_entry, ema_crossovers, ema_latest_crossover_entry,
+    ema_only_entry, fetch_candles, rsi, rsi_exit,
 )
 
 
@@ -67,6 +68,7 @@ class LiveStrategy:
         self.trades = json.loads(journal.read_text()) if journal.exists() else {}
         self.started_at = time.time() if self.enabled else 0
         self.scans = {}
+        self.start_crossover_pending = set()
 
     def launch(self):
         Thread(target=self.run, daemon=True, name="delta-strategy").start()
@@ -74,6 +76,7 @@ class LiveStrategy:
     def stop(self):
         with self.lock:
             self.enabled = False
+            self.start_crossover_pending.clear()
             write_state(self.run_config, {})
         self.wake.set()
 
@@ -97,6 +100,7 @@ class LiveStrategy:
             self.settings = products
             self.started_at = time.time()
             self.scans.clear()
+            self.start_crossover_pending = {"ETHUSD"} if "ETHUSD" in products else set()
             self.enabled = True
         self.wake.set()
 
@@ -636,21 +640,25 @@ class LiveStrategy:
         with self.lock:
             started = self.started_at
             checked, setup = self.scans.get(symbol, (None, None))
+            start_crossover = symbol == "ETHUSD" and symbol in self.start_crossover_pending
         if checked != expected:
             recent = fetch_candles(self.public, "MARK:" + symbol, timeframe, now)
             closed = [bar for bar in recent if bar.time < current]
             if not closed or closed[-1].time != expected:
                 return
             eth_ema_only = symbol == "ETHUSD"
-            signal = ema_only_entry(closed, seconds) if eth_ema_only else ema_bb_entry(closed, seconds)
+            signal = (ema_latest_crossover_entry(closed, seconds) if start_crossover else
+                      ema_only_entry(closed, seconds)) if eth_ema_only else ema_bb_entry(closed, seconds)
             setup = None
-            if signal and signal[1].time + seconds > started:
+            if signal and (start_crossover or signal[1].time + seconds > started):
                 side, crossover, _ = signal
                 setup = side, crossover
             with self.lock:
                 if not self.enabled or self.started_at != started:
                     return
                 self.scans[symbol] = expected, setup
+                if start_crossover:
+                    self.start_crossover_pending.discard(symbol)
         if not setup:
             return
         side, signal = setup

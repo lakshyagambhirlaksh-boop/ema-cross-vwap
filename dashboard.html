@@ -147,7 +147,7 @@
         <button type="submit">Save contract selection</button>
       </form>
       <p id="contract-status" role="status"></p>
-      <p>ETHUSD uses EMA 9/21 crossovers for entry and RSI-only exits: 73+ for longs, below 23 for shorts. ETH has no stop-loss, target, or opposite-crossover exit.</p>
+      <p>ETHUSD checks the latest completed EMA 9/21 crossover at Start and enters in that direction if the EMA lines still agree. After an RSI exit, it waits for a new crossover. RSI-only exits are 73+ for longs and below 23 for shorts; ETH has no stop-loss, target, or opposite-crossover exit.</p>
     </section>
     <section aria-labelledby="positions-heading">
       <h2 id="positions-heading">Open positions</h2>
