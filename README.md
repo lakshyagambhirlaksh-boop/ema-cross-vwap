@@ -1,4 +1,4 @@
-# EMA 9/21 ADX Futures Strategy
+# EMA 9/21 Futures Strategy
 
 The VPS scans the selected Delta perpetual futures on Mark Price candles after **Start strategy**. Choose 1, 3, 5, 10, 15 or 30 minutes, or 1 hour. The default is 15 minutes, and the active timeframe is locked until new entries are stopped.
 
@@ -16,7 +16,7 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 ## Trading rules
 
 - EMA 9 crossing above EMA 21 on a completed candle signals a long. Crossing below signals a short.
-- ADX (14) must be at least 22 on any of the three preceding candles, the crossover candle, or the next three completed candles. Entry is attempted when the crossover and ADX first qualify. A newer opposite crossover replaces the setup.
+- EMA 9/21 crossover and a Bollinger middle-line cross must both occur within the seven-candle setup window. Entry is attempted when both conditions qualify. A newer opposite crossover replaces the setup.
 - The stop-loss is the lowest low of the latest three completed candles for longs and the highest high of those candles for shorts when entry is triggered. Targets use the actual fill and stop distance at 1.8R for longs and 2.5R for shorts, rounded to the contract tick.
 - Ten seconds after a confirmed position fill, the bot places a reduce-only conditional stop-loss limit order on Delta and a separate reduce-only resting limit close order at the target price. The stop triggers on Mark Price. The bot cancels the remaining protective order after Delta confirms the position has closed.
 - Running-candle RSI (14) triggers an exit at 78 or above for longs and below 21 for shorts. A confirmed reverse EMA crossover also triggers an exit.

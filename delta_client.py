@@ -41,7 +41,7 @@ def tradeable_product(public, symbol):
 
 
 ORDER_REASONS = {
-    "ema921-entry-": "EMA 9/21 crossover with ADX confirmation",
+    "ema921-entry-": "EMA 9/21 crossover with Bollinger confirmation",
     "ema20-entry-": "EMA 20 pullback entry",
     "cal-open-": "Calendar spread entry",
     "cal-reduce-": "Calendar spread close",

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EMA 9/21 ADX Futures Strategy</title>
+  <title>EMA 9/21 Futures Strategy</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -90,7 +90,7 @@
 <body>
   <div class="layout">
   <main>
-    <h1>EMA 9/21 ADX Futures Strategy</h1>
+    <h1>EMA 9/21 Futures Strategy</h1>
     <p>Mark Price</p>
     <div class="controls">
       <label>Timeframe
@@ -522,7 +522,7 @@
     const strategyEntryReasons = new Set([
       "Confirmed EMA / VWAP entry", "Confirmed 8 EMA / VWAP entry",
       "Bollinger Bands / RSI long entry", "Bollinger Bands / RSI short entry", "Delta-neutral options entry",
-      "Calendar spread entry", "EMA 20 pullback entry", "EMA 9/21 crossover with ADX confirmation"
+      "Calendar spread entry", "EMA 20 pullback entry", "EMA 9/21 crossover with Bollinger confirmation"
     ]);
     const strategyReasons = new Set([
       ...strategyEntryReasons,

@@ -16,7 +16,7 @@ from urllib.error import URLError
 from uuid import uuid4
 
 from delta_strategy import (
-    RESOLUTIONS, adx_values, ema_adx_entry, ema_values, fetch_candles, rsi,
+    RESOLUTIONS, ema_bb_entry, ema_values, fetch_candles, rsi,
 )
 from delta_client import (
     CONTRACTS, DELTA_OPENER, delta_request,
@@ -193,7 +193,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not closed:
                     raise ValueError("No closed candles.")
                 candle = closed[-1]
-                signal = ema_adx_entry(closed, seconds)
+                signal = ema_bb_entry(closed, seconds)
                 stop = None
                 if signal:
                     side, crossover, _ = signal
@@ -208,7 +208,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json(200, {
                 "contract": symbol, "timeframe": timeframe, "candle_time": candle.time,
                 "rsi": rsi(closed), "ema9": ema_values(closed, 9)[-1],
-                "ema21": ema_values(closed, 21)[-1], "adx": adx_values(closed)[-1],
+                "ema21": ema_values(closed, 21)[-1],
                 "mark_candle_available": True,
                 "entry_setup": {"side": signal[0], "signal_time": signal[1].time,
                                 "stop_loss": stop} if stop is not None else None,

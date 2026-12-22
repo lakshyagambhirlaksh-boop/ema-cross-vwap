@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from delta_client import tradeable_product
-from delta_strategy import Candle, RESOLUTIONS, ema_adx_entry, ema_crossovers, fetch_candles, rsi, rsi_exit
+from delta_strategy import Candle, RESOLUTIONS, ema_bb_entry, ema_crossovers, fetch_candles, rsi, rsi_exit
 
 
 logger = logging.getLogger(__name__)
@@ -607,7 +607,7 @@ class LiveStrategy:
             closed = [bar for bar in recent if bar.time < current]
             if not closed or closed[-1].time != expected:
                 return
-            signal = ema_adx_entry(closed, seconds)
+            signal = ema_bb_entry(closed, seconds)
             setup = None
             if signal and signal[1].time + seconds > started:
                 side, crossover, _ = signal

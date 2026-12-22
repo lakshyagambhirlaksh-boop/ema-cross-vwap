@@ -13,7 +13,7 @@ from delta_strategy import RESOLUTIONS
 from live_strategy import EMA_TIMEFRAME, FUTURES, LiveStrategy
 
 
-st.set_page_config(page_title="EMA 9/21 ADX Futures Strategy", layout="wide")
+st.set_page_config(page_title="EMA 9/21 Futures Strategy", layout="wide")
 st.markdown(
     """
     <style>
@@ -228,7 +228,7 @@ if credentials and connected:
         pass
 
 with main, st.container(border=True, key="cloud-controls"):
-    st.title("EMA 9/21 ADX Futures Strategy")
+    st.title("EMA 9/21 Futures Strategy")
     strategy_state = engine.status() if authorized else None
     running = bool(strategy_state and strategy_state["running"])
     st.caption("Mark Price")
