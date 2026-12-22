@@ -481,7 +481,8 @@ class LiveStrategy:
     def start_limit_exit(self, symbol, trade, size, reason):
         started = time.time()
         trade = {**trade, "limit_exit": {
-            "reason": reason, "deadline": started + 20, "next_check": started,
+            "reason": reason, "started": started, "fallback_at": started + 12,
+            "next_check": started, "market_attempts": 0,
         }}
         with self.lock:
             self.save_trade(symbol, trade)
@@ -500,22 +501,84 @@ class LiveStrategy:
             size = remaining
         state = trade["limit_exit"]
         now = time.time()
+        if "fallback_at" not in state:
+            started = state.get("started", state.get("deadline", now + 12) - 20)
+            state = self.save_limit_exit(symbol, trade, started=started,
+                                         fallback_at=started + 12, next_check=min(state.get("next_check", now), now))
+            trade = self.trades[symbol]
         if now < state["next_check"]:
             return
         side = "sell" if size > 0 else "buy"
+
+        # Reconcile a submitted market close before retrying it; never stack close orders.
+        market_client_id = state.get("market_client_id")
+        if market_client_id:
+            market_order = self.find_order(trade["id"], market_client_id)
+            if market_order and market_order["state"] not in ("closed", "cancelled", "rejected"):
+                self.save_limit_exit(symbol, trade, next_check=now + MAKER_INTERVAL)
+                return
+            position = self.position(trade["id"])
+            remaining = int(position["size"])
+            if not remaining:
+                with self.lock:
+                    self.save_trade(symbol, None)
+                return
+            if (remaining > 0) != (size > 0) or abs(remaining) > trade["lots"]:
+                raise ValueError("Position changed during market close. Check Delta.")
+            size = remaining
+            trade = self.save_limit_exit(symbol, trade, market_client_id=None,
+                                         client_id=None, next_check=now + MAKER_INTERVAL)
+            return
+
+        # After five 2-second checks (12 seconds from the request), cancel the
+        # resting maker close and market-close only the still-open reduce-only size.
+        if now >= state["fallback_at"]:
+            client_id = state.get("client_id")
+            if client_id:
+                order = self.find_order(trade["id"], client_id)
+                if order and order["state"] not in ("closed", "cancelled", "rejected"):
+                    cancelled = self.call("DELETE", "/v2/orders", {
+                        "id": order["id"], "product_id": trade["id"],
+                    })
+                    if not cancelled or cancelled.get("state") not in ("closed", "cancelled", "rejected"):
+                        self.save_limit_exit(symbol, trade, next_check=now + MAKER_INTERVAL)
+                        return
+                trade = self.save_limit_exit(symbol, trade, client_id=None)
+            position = self.position(trade["id"])
+            remaining = int(position["size"])
+            if not remaining:
+                with self.lock:
+                    self.save_trade(symbol, None)
+                return
+            if (remaining > 0) != (size > 0) or abs(remaining) > trade["lots"]:
+                raise ValueError("Position changed before market close. Check Delta.")
+            attempts = int(state.get("market_attempts", 0))
+            if attempts >= MAX_ORDER_ATTEMPTS:
+                raise ValueError("Market close retry limit reached after 50 attempts. Position remains open.")
+            market_client_id = strategy_order_id(state["reason"])
+            trade = self.save_limit_exit(symbol, trade, market_client_id=market_client_id,
+                                         market_attempts=attempts + 1, next_check=now + MAKER_INTERVAL)
+            try:
+                self.call("POST", "/v2/orders", {
+                    "product_symbol": symbol, "side": side, "size": abs(remaining),
+                    "order_type": "market_order", "time_in_force": "ioc",
+                    "reduce_only": True, "client_order_id": market_client_id,
+                })
+            except DeltaOrderError as error:
+                if not error.outcome_unknown:
+                    self.save_limit_exit(symbol, trade, market_client_id=None)
+                raise
+            return
+
         client_id = state.get("client_id")
-        attempts = state.get("attempts", int(bool(client_id)))
         order = self.find_order(trade["id"], client_id) if client_id else None
         if client_id and (not order or order["state"] in ("closed", "cancelled", "rejected")):
             remaining = int(self.position(trade["id"])["size"])
             if not remaining or (remaining > 0) != (size > 0) or abs(remaining) > trade["lots"]:
                 return
             size = remaining
-            trade = self.save_limit_exit(symbol, trade, client_id=None, attempts=attempts,
-                                         deadline=time.time() + 20)
+            trade = self.save_limit_exit(symbol, trade, client_id=None)
             order = None
-        if not order and attempts >= MAX_ORDER_ATTEMPTS:
-            raise ValueError("Exit retry limit reached after 50 attempts. Position is still open. Check Delta.")
         price = self.maker_quote(symbol, side)
         trade = self.save_limit_exit(symbol, trade, next_check=time.time() + MAKER_INTERVAL)
         if order:
@@ -526,7 +589,7 @@ class LiveStrategy:
                 })
         else:
             client_id = strategy_order_id(state["reason"])
-            trade = self.save_limit_exit(symbol, trade, client_id=client_id, attempts=attempts + 1)
+            trade = self.save_limit_exit(symbol, trade, client_id=client_id)
             try:
                 self.call("POST", "/v2/orders", {
                     "product_symbol": symbol, "side": side, "size": abs(size),
