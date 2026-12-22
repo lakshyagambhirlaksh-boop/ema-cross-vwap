@@ -272,6 +272,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             for position in open_positions:
                 size = int(position["size"])
                 symbol = position.get("product_symbol") or str(position["product_id"])
+                strategy_trade = STRATEGY.trades.get(symbol, {})
                 rows.append({
                     "contract": symbol,
                     "product_id": int(position["product_id"]),
@@ -280,6 +281,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "entry": position.get("entry_price"),
                     "mark": position.get("mark_price"),
                     "pnl": position.get("unrealized_pnl"),
+                    "stop": strategy_trade.get("stop"),
+                    "target": strategy_trade.get("software_target"),
                 })
         except (OSError, ValueError, KeyError, TypeError):
             self.send_json(502, {"message": "Delta positions unavailable."}, origin)

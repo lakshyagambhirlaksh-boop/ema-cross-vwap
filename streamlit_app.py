@@ -326,6 +326,8 @@ with main, st.container(border=True, key="cloud-controls"):
                     "Lots": abs(size),
                     "Entry": position.get("entry_price"),
                     "Mark": position.get("mark_price"),
+                    "SL": engine.trades.get(position.get("product_symbol"), {}).get("stop") if engine else None,
+                    "Target": engine.trades.get(position.get("product_symbol"), {}).get("software_target") if engine else None,
                     "Unrealized P&L": position.get("unrealized_pnl"),
                 })
         if position_rows:
