@@ -4,12 +4,13 @@ from ipaddress import IPv4Address, ip_address
 from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
+import time
 
 import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
 from delta_client import DELTA_OPENER, delta_request, public_delta, strategy_activity
-from delta_strategy import RESOLUTIONS
+from delta_strategy import RESOLUTIONS, fetch_candles, rsi_with_running_mark
 from live_strategy import EMA_TIMEFRAME, FUTURES, LiveStrategy
 
 
@@ -320,14 +321,28 @@ with main, st.container(border=True, key="cloud-controls"):
         for position in positions:
             size = int(position["size"])
             if size:
+                symbol = position.get("product_symbol") or position.get("product_id")
+                running_rsi = None
+                if symbol == "ETHUSD":
+                    try:
+                        now = int(time.time())
+                        live_timeframe = strategy_state["timeframe"] if strategy_state else timeframe
+                        seconds = RESOLUTIONS[live_timeframe][0]
+                        candles = fetch_candles(public_delta, "MARK:ETHUSD", live_timeframe, now)
+                        current = now // seconds * seconds
+                        closed = [candle for candle in candles if candle.time < current]
+                        running_rsi = rsi_with_running_mark(
+                            closed, now, seconds, position.get("mark_price"),
+                        )
+                    except (OSError, ValueError, KeyError, TypeError):
+                        running_rsi = None
                 position_rows.append({
-                    "Contract": position.get("product_symbol") or position.get("product_id"),
+                    "Contract": symbol,
                     "Side": "Long" if size > 0 else "Short",
                     "Lots": abs(size),
                     "Entry": position.get("entry_price"),
                     "Mark": position.get("mark_price"),
-                    "SL": engine.trades.get(position.get("product_symbol"), {}).get("stop") if engine else None,
-                    "Target": engine.trades.get(position.get("product_symbol"), {}).get("software_target") if engine else None,
+                    "RSI (Mark)": round(running_rsi, 2) if running_rsi is not None else "—",
                     "Unrealized P&L": position.get("unrealized_pnl"),
                 })
         if position_rows:

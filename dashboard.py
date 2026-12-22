@@ -16,7 +16,7 @@ from urllib.error import URLError
 from uuid import uuid4
 
 from delta_strategy import (
-    RESOLUTIONS, ema_only_entry, ema_values, fetch_candles, rsi,
+    RESOLUTIONS, ema_only_entry, ema_values, fetch_candles, rsi, rsi_with_running_mark,
 )
 from delta_client import (
     DELTA_OPENER, delta_request,
@@ -256,7 +256,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             for position in open_positions:
                 size = int(position["size"])
                 symbol = position.get("product_symbol") or str(position["product_id"])
-                strategy_trade = STRATEGY.trades.get(symbol, {})
+                live_rsi = None
+                if symbol == "ETHUSD":
+                    try:
+                        now = int(time.time())
+                        timeframe = STRATEGY.status()["timeframe"]
+                        seconds = RESOLUTIONS[timeframe][0]
+                        candles = fetch_candles(public_delta, "MARK:" + symbol, timeframe, now)
+                        current = now // seconds * seconds
+                        closed = [candle for candle in candles if candle.time < current]
+                        live_rsi = rsi_with_running_mark(
+                            closed, now, seconds, position.get("mark_price"),
+                        )
+                    except (OSError, ValueError, KeyError, TypeError):
+                        live_rsi = None
                 rows.append({
                     "contract": symbol,
                     "product_id": int(position["product_id"]),
@@ -265,8 +278,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "entry": position.get("entry_price"),
                     "mark": position.get("mark_price"),
                     "pnl": position.get("unrealized_pnl"),
-                    "stop": strategy_trade.get("stop"),
-                    "target": strategy_trade.get("software_target"),
+                    "rsi": live_rsi,
                 })
         except (OSError, ValueError, KeyError, TypeError):
             self.send_json(502, {"message": "Delta positions unavailable."}, origin)

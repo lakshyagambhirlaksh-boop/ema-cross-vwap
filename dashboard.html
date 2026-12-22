@@ -141,7 +141,7 @@
         <table aria-labelledby="positions-heading">
           <thead><tr>
             <th scope="col">Contract</th><th scope="col">Side</th><th scope="col">Entry price</th>
-            <th scope="col">Mark price</th><th scope="col">SL</th><th scope="col">Target</th>
+            <th scope="col">Mark price</th><th scope="col">RSI (Mark)</th>
             <th scope="col">Unrealized P&amp;L</th>
             <th scope="col">Action</th>
           </tr></thead>
@@ -469,7 +469,7 @@
         for (const position of positions) {
           const row = document.createElement("tr");
           for (const value of [position.contract, position.side, position.entry, position.mark,
-            position.stop, position.target, position.pnl]) {
+            position.rsi == null ? "—" : Number(position.rsi).toFixed(2), position.pnl]) {
             row.insertCell().textContent = value ?? "—";
           }
           const close = document.createElement("button");

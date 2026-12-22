@@ -182,6 +182,16 @@ def rsi(candles, length=14):
     return 100 - 100 / (1 + gains / losses) if losses else 100
 
 
+def rsi_with_running_mark(closed, now, seconds, mark_price):
+    """Calculate RSI from closed mark candles plus the current mark-price candle."""
+    current = now // seconds * seconds
+    if not closed or closed[-1].time != current - seconds:
+        return None
+    mark = float(mark_price)
+    running = Candle(current, mark, mark, mark, mark, 0)
+    return rsi([*closed, running])
+
+
 def bollinger_bands(candles):
     if len(candles) < 20:
         return None, None

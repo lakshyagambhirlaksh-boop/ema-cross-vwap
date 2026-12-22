@@ -11,8 +11,8 @@ from uuid import uuid4
 
 from delta_client import tradeable_product
 from delta_strategy import (
-    Candle, RESOLUTIONS, ema_crossovers, ema_latest_crossover_entry,
-    ema_only_entry, fetch_candles, rsi, rsi_exit,
+    RESOLUTIONS, ema_crossovers, ema_latest_crossover_entry,
+    ema_only_entry, fetch_candles, rsi, rsi_exit, rsi_with_running_mark,
 )
 
 
@@ -692,8 +692,7 @@ class LiveStrategy:
                 self.start_limit_exit(symbol, trade, size, "ema-reverse-")
                 return
         mark = float(self.mark_price(symbol))
-        running = Candle(current, mark, mark, mark, mark, 0)
-        momentum = rsi([*closed, running])
+        momentum = rsi_with_running_mark(closed, now, seconds, mark)
         long_threshold = 74 if trade.get("strategy") == "ema921_eth" else 78
         short_threshold = 22 if trade.get("strategy") == "ema921_eth" else 21
         if momentum is not None and (momentum >= long_threshold if size > 0 else momentum < short_threshold):
