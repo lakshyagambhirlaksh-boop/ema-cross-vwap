@@ -18,8 +18,6 @@ from delta_strategy import (
 
 logger = logging.getLogger(__name__)
 MAKER_INTERVAL = 2
-MAKER_MAX_EDITS = 9
-MAKER_DEADLINE = 19
 EMA_MAKER_CHECKS = 5
 # Five checks at 2, 4, 6, 8 and 10 seconds. Start cancellation at 12.
 EMA_MAKER_SECONDS = (EMA_MAKER_CHECKS + 1) * MAKER_INTERVAL
@@ -210,21 +208,70 @@ class LiveStrategy:
             self.save_trade(symbol, updated)
         return updated
 
-    def submit_maker(self, symbol, trade, price):
+    @staticmethod
+    def entry_rejected(order):
+        return (order.get("state") == "rejected" or
+                (order.get("state") == "cancelled" and
+                 "post_only" in (order.get("cancellation_reason") or "")))
+
+    def record_entry_rejection(self, symbol, trade, reason):
+        maker = trade["maker"]
+        attempts = maker["attempts"]
+        kind = "Market" if maker["market"] else "Limit"
+        if attempts >= MAX_ORDER_ATTEMPTS:
+            with self.lock:
+                self.save_trade(symbol, None)
+            raise ValueError(f"{kind} entry stopped after {attempts} rejected attempts ({reason}).")
+        # A rejected request never reaches the market fallback on its own.
+        self.save_maker(symbol, trade, rejected=True, deadline=None, checks=0,
+                        next_check=maker["submitted_at"] + MAKER_INTERVAL)
+        logger.warning("%s %s entry rejected (%s), attempt %d/%d",
+                       symbol, kind, reason, attempts, MAX_ORDER_ATTEMPTS)
+
+    def accept_limit(self, symbol, trade):
+        accepted = time.time()
+        deadline = accepted + EMA_MAKER_SECONDS
+        self.save_maker(symbol, trade, checks=0, next_check=accepted + MAKER_INTERVAL,
+                        deadline=deadline, expires=max(trade["maker"]["expires"], deadline + MAKER_INTERVAL))
+
+    def submit_entry(self, symbol, trade, price, *, market=False):
+        """Journal each POST before sending it. A missing reply requires reconciliation."""
+        previous = trade["maker"]
+        attempts = previous.get("attempts", 0) if previous.get("market", False) == market else 0
+        with self.lock:
+            if not self.maker_running(trade):
+                self.save_trade(symbol, None)
+                return
+            submitted = time.time()
+            # Keep each fresh attempt valid through its own fill window, even
+            # if the initial signal candle ended during the rejection retries.
+            expires = max(previous["expires"], submitted + EMA_MAKER_SECONDS + MAKER_INTERVAL)
+            trade = {**trade, "client_id": strategy_order_id(self.entry_prefix(trade)),
+                     "maker": {"run_started": previous["run_started"], "market": market,
+                               "attempts": attempts + 1, "submitted_at": submitted,
+                               "expires": expires,
+                               "next_check": submitted + MAKER_INTERVAL, "deadline": None, "checks": 0}}
+            self.save_trade(symbol, trade)
         try:
-            self.call("POST", "/v2/orders", {
-                "product_symbol": symbol, "side": trade["side"], "size": trade["lots"],
-                "order_type": "limit_order", "limit_price": format(price, "f"),
-                "time_in_force": "gtc", "post_only": True, "client_order_id": trade["client_id"],
-            })
+            if market:
+                order = self.market_entry(symbol, trade["side"], trade["lots"], client_id=trade["client_id"])
+            else:
+                order = self.call("POST", "/v2/orders", {
+                    "product_symbol": symbol, "side": trade["side"], "size": trade["lots"],
+                    "order_type": "limit_order", "limit_price": format(price, "f"),
+                    "time_in_force": "gtc", "post_only": True, "client_order_id": trade["client_id"],
+                })
         except DeltaOrderError as error:
             if error.outcome_unknown:
                 raise
-            post_only = "post_only" in error.code
-            self.save_maker(symbol, trade, rejected=True,
-                            no_fallback=trade["maker"].get("no_fallback", False) or not post_only)
-            if not post_only:
-                raise
+            self.record_entry_rejection(symbol, trade, error.code)
+            return
+        if not order:
+            return
+        if order.get("state") in ("closed", "cancelled", "rejected"):
+            self.resolve_entry_order(symbol, trade, order)
+        elif not market:
+            self.accept_limit(symbol, trade)
 
     def find_order(self, product_id, client_id):
         try:
@@ -271,150 +318,115 @@ class LiveStrategy:
             return stop < price < target if trade["side"] == "buy" else target < price < stop
         return price > stop if trade["side"] == "buy" else price < stop
 
-    def finish_maker(self, symbol, trade, filled, fallback):
-        final = {key: value for key, value in trade.items() if key != "maker"}
-        if filled:
-            # Cancel the remaining maker size before protecting a partial fill.
-            with self.lock:
-                self.save_trade(symbol, final)
-            self.manage(symbol, final, int(time.time()))
-            return
-        if fallback:
-            price = self.maker_quote(symbol, trade["side"])
-            mark_safe = trade.get("strategy") not in MARK_STRATEGIES or self.maker_price_is_safe(trade, self.mark_price(symbol))
-            if mark_safe and self.maker_price_is_safe(trade, price) and not int(self.position(trade["id"])["size"]):
-                final["client_id"] = strategy_order_id(self.entry_prefix(trade))
-                with self.lock:
-                    if self.maker_running(trade):
-                        self.save_trade(symbol, final)
-                    else:
-                        self.save_trade(symbol, None)
-                        return
-                try:
-                    self.market_entry(symbol, final["side"], final["lots"], client_id=final["client_id"])
-                except DeltaOrderError as error:
-                    if not error.outcome_unknown:
-                        with self.lock:
-                            self.save_trade(symbol, None)
-                    raise
-                self.manage(symbol, final, int(time.time()))
-                return
+    def finish_entry(self, symbol, trade, filled):
+        final = {key: value for key, value in trade.items() if key != "maker"} if filled else None
         with self.lock:
-            self.save_trade(symbol, None)
+            self.save_trade(symbol, final)
+        if filled:
+            self.manage(symbol, final, int(time.time()))
+
+    def send_next_entry(self, symbol, trade, *, market):
+        # Only a confirmed rejection or a confirmed empty cancellation gets here.
+        with self.lock:
+            if not self.maker_running(trade):
+                self.save_trade(symbol, None)
+                return
+        price = self.maker_quote(symbol, trade["side"])
+        if not self.maker_price_is_safe(trade, price) or (
+                trade.get("strategy") in MARK_STRATEGIES
+                and not self.maker_price_is_safe(trade, self.mark_price(symbol))):
+            self.finish_entry(symbol, trade, False)
+            return
+        if int(self.position(trade["id"])["size"]):
+            self.finish_entry(symbol, trade, False)
+            raise ValueError("Position already open. Skipped the replacement entry.")
+        self.submit_entry(symbol, trade, price, market=market)
+
+    def resolve_entry_order(self, symbol, trade, order):
+        """Handle a terminal order. Any fill takes priority over a retry."""
+        maker = trade["maker"]
+        rejected = self.entry_rejected(order)
+        if "size" in order and "unfilled_size" in order:
+            if int(order["size"]) > int(order["unfilled_size"]):
+                self.finish_entry(symbol, trade, True)
+                return
+        elif not rejected:
+            raise ValueError("Waiting for Delta to confirm the entry fill quantity.")
+        with self.lock:
+            allowed = self.maker_running(trade)
+        if allowed and rejected and not maker.get("cancel_requested"):
+            self.record_entry_rejection(symbol, trade, order.get("cancellation_reason") or "rejected")
+        elif (allowed and maker.get("cancel_requested") and maker.get("fallback")
+              and order["state"] in ("cancelled", "closed")):
+            self.send_next_entry(symbol, trade, market=True)
+        else:
+            self.finish_entry(symbol, trade, False)
 
     def cancel_maker(self, symbol, trade, order, fallback):
-        trade = self.save_maker(symbol, trade, cancel_requested=True)
+        trade = self.save_maker(symbol, trade, cancel_requested=True, fallback=fallback)
         cancelled = self.call("DELETE", "/v2/orders", {"id": order["id"], "product_id": trade["id"]})
         if cancelled and cancelled.get("state") in ("closed", "cancelled"):
-            filled = int(cancelled["size"]) - int(cancelled["unfilled_size"])
-            self.finish_maker(symbol, trade, filled, fallback and not filled)
+            self.resolve_entry_order(symbol, trade, cancelled)
 
     def manage_maker(self, symbol, trade):
         maker = trade["maker"]
-        ema_entry = trade.get("strategy") in ("ema20", *MARK_STRATEGIES)
-        max_checks = EMA_MAKER_CHECKS if ema_entry else MAKER_MAX_EDITS
         now = time.time()
         with self.lock:
             allowed = self.maker_running(trade)
-        expired = now >= maker["deadline"]
-        if allowed and not expired and now < maker["next_check"]:
+        if allowed and now < maker["next_check"]:
             return
-        if ema_entry and allowed and not expired:
-            if maker["checks"] >= max_checks:
+        if maker.get("rejected"):
+            if not allowed:
+                self.finish_entry(symbol, trade, False)
                 return
-            # Count each scheduled check once, even when the Delta request fails.
-            # Keep replacements on the original timeline and skip missed slots.
-            started = maker["deadline"] - EMA_MAKER_SECONDS
+            self.send_next_entry(symbol, trade, market=maker["market"])
+            return
+
+        deadline = maker.get("deadline")
+        if allowed and deadline is not None and now < deadline:
+            # Only accepted orders consume fill checks. Edits keep the same clock.
+            started = deadline - EMA_MAKER_SECONDS
             checks = max(maker["checks"] + 1, int((now - started) // MAKER_INTERVAL))
+            if checks > EMA_MAKER_CHECKS:
+                return
             trade = self.save_maker(symbol, trade, checks=checks,
                                     next_check=started + (checks + 1) * MAKER_INTERVAL)
-            maker = trade["maker"]
+        elif deadline is None:
+            # A timeout or a missing reply is not a rejection. Reuse the client
+            # ID for lookups and never submit another order until it is resolved.
+            trade = self.save_maker(symbol, trade, next_check=now + MAKER_INTERVAL)
 
-        rejected = maker.get("rejected", False)
-        order = None if rejected else self.find_order(trade["id"], trade["client_id"])
-        if not rejected and not order:
-            if int(self.position(trade["id"])["size"]):
-                self.finish_maker(symbol, trade, True, False)
-                return
-            trade = self.save_maker(symbol, trade, rejected=True, no_fallback=True)
-            maker = trade["maker"]
-            rejected = True
-        now = time.time()
-        expired = now >= maker["deadline"]
+        order = self.find_order(trade["id"], trade["client_id"])
+        if not order:
+            raise ValueError("Waiting for Delta to confirm the previous entry order.")
+        if order["state"] in ("closed", "cancelled", "rejected"):
+            self.resolve_entry_order(symbol, trade, order)
+            return
+        if maker.get("market"):
+            return
+
         with self.lock:
             allowed = self.maker_running(trade)
-        if order:
-            state = order["state"]
-            filled = int(order["size"]) - int(order["unfilled_size"])
-            if state not in ("closed", "cancelled", "rejected"):
-                if not allowed or expired or filled:
-                    self.cancel_maker(symbol, trade, order, allowed and expired and not maker.get("no_fallback"))
-                    return
-            else:
-                post_only = "post_only" in (order.get("cancellation_reason") or "")
-                rejected = state == "rejected" or post_only
-                if state == "rejected" and not post_only and not maker.get("no_fallback"):
-                    trade = self.save_maker(symbol, trade, no_fallback=True)
-                    maker = trade["maker"]
-                if filled or not allowed or not rejected:
-                    fallback = (allowed and expired and not filled and not maker.get("no_fallback")
-                                and not rejected and maker.get("cancel_requested"))
-                    self.finish_maker(symbol, trade, filled, fallback)
-                    return
-        replacements = maker.get("replacements", 0)
-        if not ema_entry and rejected and replacements >= MAX_ORDER_ATTEMPTS - 1:
-            fallback = allowed and not maker.get("no_fallback")
-            self.finish_maker(symbol, trade, 0, fallback)
-            if not fallback:
-                raise ValueError("Entry abandoned after 50 rejected attempts.")
+        filled = int(order["size"]) - int(order["unfilled_size"])
+        expired = deadline is not None and time.time() >= deadline
+        if filled or not allowed or expired or maker.get("cancel_requested"):
+            fallback = allowed and expired and not filled and maker.get("fallback", True)
+            self.cancel_maker(symbol, trade, order, fallback)
             return
-        if (not ema_entry and allowed and rejected
-                and (expired or maker["checks"] >= max_checks)):
-            # A rejection can arrive after the resting-order window has elapsed.
-            trade = self.save_maker(symbol, trade, rejected=True, deadline=now + MAKER_DEADLINE,
-                                    next_check=now + MAKER_INTERVAL, checks=0, no_fallback=True)
-            return
-        if not allowed or expired:
-            fallback = allowed and expired and not maker.get("no_fallback")
-            self.finish_maker(symbol, trade, 0, fallback)
-            return
-        if not ema_entry and maker["checks"] >= max_checks:
+        if deadline is None:
+            self.accept_limit(symbol, trade)
             return
 
         price = self.maker_quote(symbol, trade["side"])
-        now = time.time()
-        with self.lock:
-            allowed = self.maker_running(trade)
-        if not allowed or now >= maker["deadline"]:
-            return
-        mark_safe = trade.get("strategy") not in MARK_STRATEGIES or self.maker_price_is_safe(trade, self.mark_price(symbol))
+        mark_safe = (trade.get("strategy") not in MARK_STRATEGIES
+                     or self.maker_price_is_safe(trade, self.mark_price(symbol)))
         if not mark_safe or not self.maker_price_is_safe(trade, price):
-            if rejected:
-                self.finish_maker(symbol, trade, 0, False)
-            else:
-                trade = self.save_maker(symbol, trade, deadline=now, no_fallback=True)
-                self.cancel_maker(symbol, trade, order, False)
+            self.cancel_maker(symbol, trade, order, False)
             return
-        now = time.time()
-        if now >= maker["deadline"]:
-            return
-        if not ema_entry:
-            trade = self.save_maker(symbol, trade, checks=maker["checks"] + 1,
-                                    next_check=now + MAKER_INTERVAL)
-        if rejected:
-            if int(self.position(trade["id"])["size"]):
-                self.finish_maker(symbol, trade, True, False)
+        with self.lock:
+            if not self.maker_running(trade) or time.time() >= deadline:
                 return
-            with self.lock:
-                if not self.maker_running(trade) or time.time() >= maker["deadline"]:
-                    return
-            trade = {**trade, "client_id": strategy_order_id(self.entry_prefix(trade))}
-            deadline = maker["deadline"] if ema_entry else time.time() + MAKER_DEADLINE
-            trade = self.save_maker(symbol, trade, rejected=False, replacements=replacements + 1,
-                                    deadline=deadline, checks=trade["maker"]["checks"] if ema_entry else 0,
-                                    cancel_requested=False, no_fallback=not ema_entry or maker.get("no_fallback", False))
-            self.submit_maker(symbol, trade, price)
-        elif price != Decimal(str(order["limit_price"])):
+        if price != Decimal(str(order["limit_price"])):
             self.call("PUT", "/v2/orders", {"id": order["id"], "product_id": trade["id"],
                                            "limit_price": format(price, "f"), "post_only": True})
 
@@ -831,16 +843,10 @@ class LiveStrategy:
                     or symbol not in self.settings):
                 return False
             trade = {**self.settings[symbol], "strategy": EMA_STRATEGIES[symbol], "side": side,
-                     "signal_time": signal_time,
-                     "maker": {"deadline": submitted_at + EMA_MAKER_SECONDS,
-                               "next_check": submitted_at + MAKER_INTERVAL, "checks": 0,
-                               "run_started": started,
-                               "expires": max(expires, submitted_at + EMA_MAKER_SECONDS + MAKER_INTERVAL)}}
-            trade["client_id"] = strategy_order_id(self.entry_prefix(trade))
-            self.save_trade(symbol, trade)
+                     "signal_time": signal_time, "maker": {"run_started": started, "expires": expires}}
             self.start_crossover_pending.discard(symbol)
             self.scans[symbol] = int(submitted_at) // seconds * seconds - seconds, None
-        self.submit_maker(symbol, trade, price)
+        self.submit_entry(symbol, trade, price)
         return True
 
     def discard_setup(self, symbol, started, checked):
@@ -890,7 +896,7 @@ class LiveStrategy:
                         maker = (trade or {}).get("maker")
                         due = next_poll.get(symbol, 0)
                         if maker and self.maker_running(trade) and symbol not in self.close_requests:
-                            due = max(due, min(maker["next_check"], maker["deadline"]))
+                            due = max(due, maker["next_check"])
                         if due > now:
                             wake_at = min(wake_at, due)
                             continue
