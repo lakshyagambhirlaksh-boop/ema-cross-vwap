@@ -265,7 +265,7 @@ with main, st.container(border=True, key="cloud-controls"):
         st.caption("Live controls require Delta credentials and an access code in Streamlit Secrets.")
 
     st.subheader("Strategy contracts")
-    st.caption("ETHUSD checks the latest completed EMA 9/21 crossover at Start and enters in that direction if the EMA lines still agree. After an RSI exit, it waits for a new crossover. RSI-only exits are long RSI 73+ or short RSI below 23; ETH has no stop-loss, target, or opposite-crossover exit.")
+    st.caption("ETHUSD checks the latest completed EMA 9/21 crossover at Start and enters in that direction if the EMA lines still agree. After an RSI exit, it waits for a new crossover. RSI-only exits are long RSI 74+ or short RSI below 23; ETH has no stop-loss, target, or opposite-crossover exit.")
     symbols = FUTURES
     st.session_state.setdefault("select_all_contracts", True)
     for symbol in symbols:
