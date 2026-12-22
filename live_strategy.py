@@ -637,22 +637,28 @@ class LiveStrategy:
         seconds = RESOLUTIONS[timeframe][0]
         current = now // seconds * seconds
         expected = current - seconds
+        eth_ema_only = symbol == "ETHUSD"
         with self.lock:
             started = self.started_at
             checked, setup = self.scans.get(symbol, (None, None))
-            start_crossover = symbol == "ETHUSD" and symbol in self.start_crossover_pending
+            start_crossover = eth_ema_only and symbol in self.start_crossover_pending
         if checked != expected:
-            recent = fetch_candles(self.public, "MARK:" + symbol, timeframe, now)
-            closed = [bar for bar in recent if bar.time < current]
-            if not closed or closed[-1].time != expected:
-                return
-            eth_ema_only = symbol == "ETHUSD"
-            signal = (ema_latest_crossover_entry(closed, seconds) if start_crossover else
-                      ema_only_entry(closed, seconds)) if eth_ema_only else ema_bb_entry(closed, seconds)
-            setup = None
-            if signal and (start_crossover or signal[1].time + seconds > started):
-                side, crossover, _ = signal
-                setup = side, crossover
+            cached_start_setup = bool(eth_ema_only and setup and len(setup) > 2 and setup[2]
+                                      and now < started + seconds)
+            if not cached_start_setup:
+                recent = fetch_candles(self.public, "MARK:" + symbol, timeframe, now)
+                closed = [bar for bar in recent if bar.time < current]
+                if not closed or closed[-1].time != expected:
+                    return
+                signal = (ema_latest_crossover_entry(closed, seconds) if start_crossover else
+                          ema_only_entry(closed, seconds)) if eth_ema_only else ema_bb_entry(closed, seconds)
+                setup = None
+                if signal and (start_crossover or signal[1].time + seconds > started):
+                    side, crossover, _ = signal
+                    setup = side, crossover, start_crossover
+                if start_crossover:
+                    logger.info("ETH start scan: %s", "latest crossover " + setup[0] if setup else
+                                "no aligned prior crossover; waiting for a new one")
             with self.lock:
                 if not self.enabled or self.started_at != started:
                     return
@@ -661,8 +667,8 @@ class LiveStrategy:
                     self.start_crossover_pending.discard(symbol)
         if not setup:
             return
-        side, signal = setup
-        expires = current + seconds
+        side, signal, bootstrap = setup
+        expires = started + seconds if bootstrap else current + seconds
         if now >= expires:
             self.discard_setup(symbol, started, expected)
             return
