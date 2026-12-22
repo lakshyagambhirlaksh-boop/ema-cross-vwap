@@ -516,13 +516,10 @@ class LiveStrategy:
             order = None
         if not order and attempts >= MAX_ORDER_ATTEMPTS:
             raise ValueError("Exit retry limit reached after 50 attempts. Position is still open. Check Delta.")
-        if order and time.time() >= state["deadline"]:
-            self.save_limit_exit(symbol, trade, next_check=time.time() + MAKER_INTERVAL)
-            return
         price = self.maker_quote(symbol, side)
         trade = self.save_limit_exit(symbol, trade, next_check=time.time() + MAKER_INTERVAL)
         if order:
-            if time.time() < state["deadline"] and price != Decimal(str(order["limit_price"])):
+            if price != Decimal(str(order["limit_price"])):
                 self.call("PUT", "/v2/orders", {
                     "id": order["id"], "product_id": trade["id"],
                     "limit_price": format(price, "f"), "post_only": True,
@@ -730,6 +727,8 @@ class LiveStrategy:
                 if self.errors.get(symbol) != message:
                     logger.warning("Delta strategy %s: %s", symbol, message)
                 self.errors[symbol] = message
+                if close_request and isinstance(error, (OSError, DeltaOrderError)):
+                    self.close_requests.setdefault(symbol, close_request)
         else:
             with self.lock:
                 self.errors.pop(symbol, None)
