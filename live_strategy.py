@@ -628,7 +628,7 @@ class LiveStrategy:
         running = Candle(current, mark, mark, mark, mark, 0)
         momentum = rsi([*closed, running])
         long_threshold = 74 if trade.get("strategy") == "ema921_eth" else 78
-        short_threshold = 23 if trade.get("strategy") == "ema921_eth" else 21
+        short_threshold = 22 if trade.get("strategy") == "ema921_eth" else 21
         if momentum is not None and (momentum >= long_threshold if size > 0 else momentum < short_threshold):
             self.start_limit_exit(symbol, trade, size, "ema-rsi-")
 
