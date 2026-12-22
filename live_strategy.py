@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from delta_client import tradeable_product
 from delta_strategy import (
-    Candle, RESOLUTIONS, ema_bb_entry, ema_crossovers, ema_latest_crossover_entry,
+    Candle, RESOLUTIONS, ema_crossovers, ema_latest_crossover_entry,
     ema_only_entry, fetch_candles, rsi, rsi_exit,
 )
 
@@ -24,9 +24,7 @@ EMA_MAKER_SECONDS = 100
 EMA_MAKER_CHECKS = 50
 PROTECTION_DELAY = 10
 MAX_ORDER_ATTEMPTS = 50
-FUTURES = ("SNDKBUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD", "LTCUSD",
-           "AVAXUSD", "ADAUSD", "LINKUSD", "XAUTUSD", "BTCUSD", "BCHUSD",
-           "SUIUSD", "TRXUSD", "DOTUSD")
+FUTURES = ("ETHUSD",)
 EMA_TIMEFRAME = "15 min"
 
 
@@ -61,7 +59,9 @@ class LiveStrategy:
         self.run_config = journal.with_suffix(".ema921.run.json")
         self.lock = Lock()
         self.wake = Event()
-        self.settings = json.loads(self.run_config.read_text()) if self.run_config.exists() else {}
+        saved_settings = json.loads(self.run_config.read_text()) if self.run_config.exists() else {}
+        self.settings = {symbol: settings for symbol, settings in saved_settings.items()
+                         if symbol in FUTURES}
         self.enabled = bool(self.settings)
         self.errors = {}
         self.close_requests = {}
@@ -640,11 +640,13 @@ class LiveStrategy:
             self.start_limit_exit(symbol, trade, size, "ema-rsi-")
 
     def scan(self, symbol, settings, now):
+        if symbol != "ETHUSD":
+            return
         timeframe = settings["timeframe"]
         seconds = RESOLUTIONS[timeframe][0]
         current = now // seconds * seconds
         expected = current - seconds
-        eth_ema_only = symbol == "ETHUSD"
+        eth_ema_only = True
         with self.lock:
             started = self.started_at
             checked, setup = self.scans.get(symbol, (None, None))
@@ -658,7 +660,7 @@ class LiveStrategy:
                 if not closed or closed[-1].time != expected:
                     return
                 signal = (ema_latest_crossover_entry(closed, seconds) if start_crossover else
-                          ema_only_entry(closed, seconds)) if eth_ema_only else ema_bb_entry(closed, seconds)
+                          ema_only_entry(closed, seconds))
                 setup = None
                 if signal and (start_crossover or signal[1].time + seconds > started):
                     side, crossover, _ = signal
@@ -696,9 +698,9 @@ class LiveStrategy:
             submitted_at = time.time()
             if not self.enabled or self.started_at != started or submitted_at >= expires:
                 return
-            trade = {**self.settings[symbol], "strategy": "ema921_eth" if eth_ema_only else "ema921", "side": side,
+            trade = {**self.settings[symbol], "strategy": "ema921_eth", "side": side,
                      "signal_time": signal.time, "client_id": strategy_order_id(
-                         "eth-ema921-entry-" if eth_ema_only else "ema921-entry-"),
+                         "eth-ema921-entry-"),
                      "maker": {"deadline": submitted_at + EMA_MAKER_SECONDS,
                                "next_check": submitted_at + MAKER_INTERVAL, "checks": 0,
                                "run_started": started,
