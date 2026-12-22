@@ -403,14 +403,18 @@ class LiveStrategy:
         trade = {**trade, order_kind + "_client_id": client_id}
         with self.lock:
             self.save_trade(symbol, trade)
-        self.call("POST", "/v2/orders", {
+        order = {
             "product_id": trade["id"], "product_symbol": symbol,
             "side": side, "size": trade["protection_size"],
             "order_type": "limit_order", "limit_price": format(trigger_price, "f"),
-            "stop_order_type": "stop_loss_order" if order_kind == "stop" else "take_profit_order",
-            "stop_price": format(trigger_price, "f"), "stop_trigger_method": "mark_price",
             "time_in_force": "gtc", "reduce_only": True, "client_order_id": client_id,
-        })
+        }
+        if order_kind == "stop":
+            order.update({
+                "stop_order_type": "stop_loss_order", "stop_price": format(trigger_price, "f"),
+                "stop_trigger_method": "mark_price",
+            })
+        self.call("POST", "/v2/orders", order)
 
     def ensure_protection_orders(self, symbol, trade):
         if time.time() < trade.get("protection_due", 0):
