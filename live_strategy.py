@@ -20,10 +20,10 @@ logger = logging.getLogger(__name__)
 MAKER_INTERVAL = 2
 MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
-EMA_MAKER_SECONDS = 12
-EMA_MAKER_CHECKS = 5
+EMA_MAKER_SECONDS = 100
+EMA_MAKER_CHECKS = 50
 PROTECTION_DELAY = 10
-MAX_ORDER_REPLACEMENTS = 5
+MAX_ORDER_ATTEMPTS = 50
 FUTURES = ("SNDKBUSD", "ETHUSD", "SOLUSD", "XRPUSD", "DOGEUSD", "LTCUSD",
            "AVAXUSD", "ADAUSD", "LINKUSD", "XAUTUSD", "BTCUSD", "BCHUSD",
            "SUIUSD", "TRXUSD", "DOTUSD")
@@ -339,11 +339,11 @@ class LiveStrategy:
                     self.finish_maker(symbol, trade, filled, fallback)
                     return
         replacements = maker.get("replacements", 0)
-        if rejected and replacements >= MAX_ORDER_REPLACEMENTS:
+        if rejected and replacements >= MAX_ORDER_ATTEMPTS - 1:
             fallback = allowed and not maker.get("no_fallback")
             self.finish_maker(symbol, trade, 0, fallback)
             if not fallback:
-                raise ValueError("Entry abandoned after five rejected replacement attempts.")
+                raise ValueError("Entry abandoned after 50 rejected attempts.")
             return
         if (not ema_entry and allowed and rejected
                 and (expired or maker["checks"] >= max_checks)):
@@ -514,8 +514,8 @@ class LiveStrategy:
             trade = self.save_limit_exit(symbol, trade, client_id=None, attempts=attempts,
                                          deadline=time.time() + 20)
             order = None
-        if not order and attempts >= 1 + MAX_ORDER_REPLACEMENTS:
-            raise ValueError("Exit retry limit reached. Position is still open. Check Delta.")
+        if not order and attempts >= MAX_ORDER_ATTEMPTS:
+            raise ValueError("Exit retry limit reached after 50 attempts. Position is still open. Check Delta.")
         if order and time.time() >= state["deadline"]:
             self.save_limit_exit(symbol, trade, next_check=time.time() + MAKER_INTERVAL)
             return
@@ -701,7 +701,8 @@ class LiveStrategy:
                          "eth-ema921-entry-" if eth_ema_only else "ema921-entry-"),
                      "maker": {"deadline": submitted_at + EMA_MAKER_SECONDS,
                                "next_check": submitted_at + MAKER_INTERVAL, "checks": 0,
-                               "run_started": started, "expires": expires}}
+                               "run_started": started,
+                               "expires": max(expires, submitted_at + EMA_MAKER_SECONDS + MAKER_INTERVAL)}}
             if stop is not None:
                 trade["stop"] = str(stop)
             self.save_trade(symbol, trade)
