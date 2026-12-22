@@ -265,6 +265,7 @@ with main, st.container(border=True, key="cloud-controls"):
         st.caption("Live controls require Delta credentials and an access code in Streamlit Secrets.")
 
     st.subheader("Strategy contracts")
+    st.caption("ETHUSD uses EMA 9/21 crossover entries and RSI-only exits (long RSI 73+, short RSI below 23). It has no stop-loss, target, or opposite-crossover exit.")
     symbols = FUTURES
     st.session_state.setdefault("select_all_contracts", True)
     for symbol in symbols:

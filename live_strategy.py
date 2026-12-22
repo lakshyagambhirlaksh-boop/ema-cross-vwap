@@ -244,6 +244,8 @@ class LiveStrategy:
         return target
 
     def maker_price_is_safe(self, trade, price):
+        if trade.get("strategy") == "ema921_eth":
+            return price.is_finite() and price > 0
         stop = Decimal(trade["stop"])
         if trade.get("entry_target"):
             target = self.entry_target_for_price(trade, price)
@@ -443,6 +445,22 @@ class LiveStrategy:
         cancelled = self.call("DELETE", "/v2/orders", {"id": order["id"], "product_id": trade["id"]})
         return bool(cancelled and cancelled.get("state") in ("closed", "cancelled"))
 
+    def prepare_eth_rsi_only(self, symbol, trade):
+        if trade.get("strategy") == "ema921_eth" and trade.get("eth_rsi_only"):
+            return trade
+        for key in ("stop_client_id", "target_client_id"):
+            client_id = trade.get(key)
+            if client_id and not self.cancel_target_order({**trade, "target_client_id": client_id}):
+                return None
+        updated = {key: value for key, value in trade.items() if key not in (
+            "stop", "software_target", "stop_client_id", "target_client_id", "protected",
+            "protection_due", "protection_size",
+        )}
+        updated.update(strategy="ema921_eth", eth_rsi_only=True)
+        with self.lock:
+            self.save_trade(symbol, updated)
+        return updated
+
     def save_limit_exit(self, symbol, trade, **changes):
         updated = {**trade, "limit_exit": {**trade["limit_exit"], **changes}}
         with self.lock:
@@ -536,11 +554,19 @@ class LiveStrategy:
             return
         if (size > 0) != (trade["side"] == "buy") or abs(size) > trade["lots"]:
             raise ValueError("Position differs from the strategy entry. Check Delta.")
+        if symbol == "ETHUSD":
+            trade = self.prepare_eth_rsi_only(symbol, trade)
+            if trade is None:
+                return
         if trade.get("limit_exit"):
             self.manage_limit_exit(symbol, trade, size)
             return
         if trade.get("closing"):
             self.start_limit_exit(symbol, trade, size, trade.get("close_reason", "ema-exit-"))
+            return
+        if trade.get("strategy") == "ema921_eth":
+            seconds, _ = RESOLUTIONS[trade["timeframe"]]
+            self.manage_mark_indicators(symbol, trade, size, now, seconds)
             return
         if not trade.get("protected"):
             trade = {**trade, "filled": True}
@@ -588,11 +614,12 @@ class LiveStrategy:
         closed = [bar for bar in candles if bar.time < current]
         if not closed or closed[-1].time != current - seconds:
             return
-        opposite = "sell" if size > 0 else "buy"
-        if any(side == opposite and bar.time > trade["signal_time"]
-               for bar, side in zip(closed, ema_crossovers(closed))):
-            self.start_limit_exit(symbol, trade, size, "ema-reverse-")
-            return
+        if trade.get("strategy") != "ema921_eth":
+            opposite = "sell" if size > 0 else "buy"
+            if any(side == opposite and bar.time > trade["signal_time"]
+                   for bar, side in zip(closed, ema_crossovers(closed))):
+                self.start_limit_exit(symbol, trade, size, "ema-reverse-")
+                return
         mark = float(self.mark_price(symbol))
         running = Candle(current, mark, mark, mark, mark, 0)
         momentum = rsi([*closed, running])
@@ -636,23 +663,26 @@ class LiveStrategy:
             return
         price = self.maker_quote(symbol, side)
         mark = self.mark_price(symbol)
-        stop_candles = closed[-3:]
-        stop = Decimal(str(min(bar.low for bar in stop_candles) if side == "buy"
-                               else max(bar.high for bar in stop_candles)))
-        if not (min(price, mark) > stop if side == "buy" else max(price, mark) < stop):
-            self.discard_setup(symbol, started, expected)
-            return
+        stop = None
+        if not eth_ema_only:
+            stop_candles = closed[-3:]
+            stop = Decimal(str(min(bar.low for bar in stop_candles) if side == "buy"
+                                   else max(bar.high for bar in stop_candles)))
+            if not (min(price, mark) > stop if side == "buy" else max(price, mark) < stop):
+                self.discard_setup(symbol, started, expected)
+                return
         with self.lock:
             submitted_at = time.time()
             if not self.enabled or self.started_at != started or submitted_at >= expires:
                 return
             trade = {**self.settings[symbol], "strategy": "ema921_eth" if eth_ema_only else "ema921", "side": side,
-                     "stop": str(stop),
                      "signal_time": signal.time, "client_id": strategy_order_id(
                          "eth-ema921-entry-" if eth_ema_only else "ema921-entry-"),
                      "maker": {"deadline": submitted_at + EMA_MAKER_SECONDS,
                                "next_check": submitted_at + MAKER_INTERVAL, "checks": 0,
                                "run_started": started, "expires": expires}}
+            if stop is not None:
+                trade["stop"] = str(stop)
             self.save_trade(symbol, trade)
             self.scans[symbol] = expected, None
         self.submit_maker(symbol, trade, price)
