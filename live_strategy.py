@@ -340,8 +340,11 @@ class LiveStrategy:
                     return
         replacements = maker.get("replacements", 0)
         if rejected and replacements >= MAX_ORDER_REPLACEMENTS:
-            self.finish_maker(symbol, trade, 0, False)
-            raise ValueError("Entry abandoned after five rejected replacement attempts.")
+            fallback = allowed and not maker.get("no_fallback")
+            self.finish_maker(symbol, trade, 0, fallback)
+            if not fallback:
+                raise ValueError("Entry abandoned after five rejected replacement attempts.")
+            return
         if (not ema_entry and allowed and rejected
                 and (expired or maker["checks"] >= max_checks)):
             # A rejection can arrive after the resting-order window has elapsed.
@@ -349,7 +352,8 @@ class LiveStrategy:
                                     next_check=now + MAKER_INTERVAL, checks=0, no_fallback=True)
             return
         if not allowed or expired:
-            self.finish_maker(symbol, trade, 0, False)
+            fallback = allowed and expired and not maker.get("no_fallback")
+            self.finish_maker(symbol, trade, 0, fallback)
             return
         if maker["checks"] >= max_checks:
             return
