@@ -18,7 +18,9 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 - **Start strategy** checks the latest completed EMA 9/21 crossover for each selected contract with no open position. If the EMAs still agree, the bot can enter immediately. EMA 9 crossing above EMA 21 signals a long. Crossing below signals a short.
 - An opposite crossover on a completed candle triggers a close for that contract. With entries enabled, the bot rechecks the direction after Delta confirms the position is flat, then attempts the reverse entry.
 - Live Mark Price RSI (14) triggers a long exit at 74 or higher and a short exit below 22. After an RSI exit, the bot waits for a new crossover. Neither contract uses a stop-loss or target order.
-- Orders start as post-only limits at the best bid for buys or best ask for sells. Entry checks run at two-second intervals for up to 100 seconds. A market fallback requires an eligible unfilled entry. Exits use reduce-only orders and can switch to market for the remaining size after 12 seconds once any resting limit is cleared.
+- ETHUSD and SOLUSD entries, including reversals, start as post-only limits at the best bid for buys or best ask for sells. The bot checks and reprices the order as needed at 2, 4, 6, 8 and 10 seconds from submission. Replacements keep the same deadline.
+- At 12 seconds the bot cancels any resting entry and requests a market order once Delta confirms the original order is cleared, there are no fills and the position is flat. A partial fill cancels the remainder and the bot manages the filled lots. Delta response times can delay submission.
+- Exits use reduce-only orders and can switch to market for the remaining size after 12 seconds once any resting limit is cleared.
 - The VPS shows active symbols beside **Running live**. To change contracts, use **Stop strategy**, select the contracts, then confirm **Start strategy**. Saving a selection during a run applies the lot size to future entries and keeps the contract choice for the next start.
 
 ## Deploy the Streamlit dashboard

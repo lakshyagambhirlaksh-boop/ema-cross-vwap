@@ -20,8 +20,9 @@ logger = logging.getLogger(__name__)
 MAKER_INTERVAL = 2
 MAKER_MAX_EDITS = 9
 MAKER_DEADLINE = 19
-EMA_MAKER_SECONDS = 100
-EMA_MAKER_CHECKS = 50
+EMA_MAKER_CHECKS = 5
+# Five checks at 2, 4, 6, 8 and 10 seconds. Start cancellation at 12.
+EMA_MAKER_SECONDS = (EMA_MAKER_CHECKS + 1) * MAKER_INTERVAL
 PROTECTION_DELAY = 10
 MAX_ORDER_ATTEMPTS = 50
 # Keep the existing ETH journal identifier so open trades resume after deployment.
@@ -318,8 +319,16 @@ class LiveStrategy:
         expired = now >= maker["deadline"]
         if allowed and not expired and now < maker["next_check"]:
             return
-        if ema_entry and allowed and not expired and maker["checks"] >= max_checks:
-            return
+        if ema_entry and allowed and not expired:
+            if maker["checks"] >= max_checks:
+                return
+            # Count each scheduled check once, even when the Delta request fails.
+            # Keep replacements on the original timeline and skip missed slots.
+            started = maker["deadline"] - EMA_MAKER_SECONDS
+            checks = max(maker["checks"] + 1, int((now - started) // MAKER_INTERVAL))
+            trade = self.save_maker(symbol, trade, checks=checks,
+                                    next_check=started + (checks + 1) * MAKER_INTERVAL)
+            maker = trade["maker"]
 
         rejected = maker.get("rejected", False)
         order = None if rejected else self.find_order(trade["id"], trade["client_id"])
@@ -353,7 +362,7 @@ class LiveStrategy:
                     self.finish_maker(symbol, trade, filled, fallback)
                     return
         replacements = maker.get("replacements", 0)
-        if rejected and replacements >= MAX_ORDER_ATTEMPTS - 1:
+        if not ema_entry and rejected and replacements >= MAX_ORDER_ATTEMPTS - 1:
             fallback = allowed and not maker.get("no_fallback")
             self.finish_maker(symbol, trade, 0, fallback)
             if not fallback:
@@ -369,7 +378,7 @@ class LiveStrategy:
             fallback = allowed and expired and not maker.get("no_fallback")
             self.finish_maker(symbol, trade, 0, fallback)
             return
-        if maker["checks"] >= max_checks:
+        if not ema_entry and maker["checks"] >= max_checks:
             return
 
         price = self.maker_quote(symbol, trade["side"])
@@ -386,8 +395,12 @@ class LiveStrategy:
                 trade = self.save_maker(symbol, trade, deadline=now, no_fallback=True)
                 self.cancel_maker(symbol, trade, order, False)
             return
-        trade = self.save_maker(symbol, trade, checks=maker["checks"] + 1,
-                                next_check=now + MAKER_INTERVAL)
+        now = time.time()
+        if now >= maker["deadline"]:
+            return
+        if not ema_entry:
+            trade = self.save_maker(symbol, trade, checks=maker["checks"] + 1,
+                                    next_check=now + MAKER_INTERVAL)
         if rejected:
             if int(self.position(trade["id"])["size"]):
                 self.finish_maker(symbol, trade, True, False)
@@ -399,7 +412,7 @@ class LiveStrategy:
             deadline = maker["deadline"] if ema_entry else time.time() + MAKER_DEADLINE
             trade = self.save_maker(symbol, trade, rejected=False, replacements=replacements + 1,
                                     deadline=deadline, checks=trade["maker"]["checks"] if ema_entry else 0,
-                                    cancel_requested=False, no_fallback=True)
+                                    cancel_requested=False, no_fallback=not ema_entry or maker.get("no_fallback", False))
             self.submit_maker(symbol, trade, price)
         elif price != Decimal(str(order["limit_price"])):
             self.call("PUT", "/v2/orders", {"id": order["id"], "product_id": trade["id"],
@@ -856,19 +869,33 @@ class LiveStrategy:
                 self.errors.pop(symbol, None)
 
     def run(self):
+        # Keep one job per symbol. A slow candle request for one contract must
+        # not hold up the other contract's maker checks or cancellation.
+        jobs = {}
+        next_poll = {}
         with ThreadPoolExecutor(max_workers=10) as pool:
             while True:
-                started = time.monotonic()
-                now = int(time.time())
-                with self.lock:
-                    trades = dict(self.trades)
-                    settings = dict(self.settings) if self.enabled else {}
-                    requests, self.close_requests = self.close_requests, {}
-                tracked_symbols = (trades.keys() | settings.keys()) - requests.keys()
-                jobs = [pool.submit(self.process, symbol, trades.get(symbol), now,
-                                    requests.get(symbol), settings.get(symbol))
-                        for symbol in (*requests, *tracked_symbols)]
-                for job in jobs:
-                    job.result()
-                self.wake.wait(max(0, 1 - (time.monotonic() - started)))
                 self.wake.clear()
+                for symbol, job in list(jobs.items()):
+                    if job.done():
+                        job.result()
+                        del jobs[symbol]
+                now = time.time()
+                wake_at = now + 1
+                with self.lock:
+                    settings = self.settings if self.enabled else {}
+                    symbols = self.trades.keys() | settings.keys() | self.close_requests.keys()
+                    for symbol in symbols - jobs.keys():
+                        trade = self.trades.get(symbol)
+                        maker = (trade or {}).get("maker")
+                        due = next_poll.get(symbol, 0)
+                        if maker and self.maker_running(trade) and symbol not in self.close_requests:
+                            due = max(due, min(maker["next_check"], maker["deadline"]))
+                        if due > now:
+                            wake_at = min(wake_at, due)
+                            continue
+                        next_poll[symbol] = now + 1
+                        jobs[symbol] = pool.submit(self.process, symbol, trade, int(now),
+                                                   self.close_requests.pop(symbol, None), settings.get(symbol))
+                        jobs[symbol].add_done_callback(lambda _: self.wake.set())
+                self.wake.wait(max(0, wake_at - time.time()))
