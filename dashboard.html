@@ -128,6 +128,7 @@
           <label class="all-contracts"><input type="checkbox" id="all-contracts" checked> Select all</label>
           <div class="contracts">
             <label><input type="checkbox" name="contract" value="ETHUSD" checked> ETHUSD</label>
+            <label><input type="checkbox" name="contract" value="SOLUSD" checked> SOLUSD</label>
           </div>
         </fieldset>
         <button type="submit">Save contract selection</button>
@@ -286,6 +287,9 @@
       }
       status.textContent = state.entry_available === false ? "Options setup pending" :
         state.running ? "Running live" : "Entries stopped";
+      if (state.running && state.contracts?.length) {
+        status.textContent += " · " + state.contracts.join(", ");
+      }
       const errors = Object.entries(state.errors);
       if (errors.length) status.textContent += " · " + errors.map(([symbol, error]) => symbol + " " + error).join(" · ");
     }
@@ -367,9 +371,6 @@
       if (saved && Array.isArray(saved.contracts)) {
         const availableContracts = new Set(contractInputs.map(input => input.value));
         savedContracts = [...new Set(saved.contracts.filter(symbol => availableContracts.has(symbol)))];
-        for (const symbol of ["BTCUSD", "BCHUSD", "SUIUSD", "TRXUSD", "DOTUSD"]) {
-          if (availableContracts.has(symbol) && !savedContracts.includes(symbol)) savedContracts.push(symbol);
-        }
         for (const input of contractInputs) input.checked = savedContracts.includes(input.value);
         updateContractSelection();
         if (Number.isSafeInteger(saved.lots) && saved.lots > 0) {
@@ -498,7 +499,7 @@
       "Confirmed EMA / VWAP entry", "Confirmed 8 EMA / VWAP entry",
       "Bollinger Bands / RSI long entry", "Bollinger Bands / RSI short entry", "Delta-neutral options entry",
       "Calendar spread entry", "EMA 20 pullback entry", "EMA 9/21 crossover with Bollinger confirmation",
-      "ETH EMA 9/21 crossover entry"
+      "ETH EMA 9/21 crossover entry", "SOL EMA 9/21 crossover entry"
     ]);
     const strategyReasons = new Set([
       ...strategyEntryReasons,

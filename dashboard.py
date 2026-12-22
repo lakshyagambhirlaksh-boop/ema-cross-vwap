@@ -179,7 +179,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/strategy-check":
             query = parse_qs(parsed.query)
-            symbol = query.get("contract", ["XAUTUSD"])[0]
+            symbol = query.get("contract", [FUTURES[0]])[0]
             timeframe = query.get("timeframe", [STRATEGY.status()["timeframe"]])[0]
             if symbol not in FUTURES or timeframe not in RESOLUTIONS:
                 self.send_json(400, {"message": "Invalid contract or timeframe."})
@@ -194,13 +194,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     raise ValueError("No closed candles.")
                 candle = closed[-1]
                 signal = ema_only_entry(closed, seconds)
-                stop = None
-                if signal:
-                    side, crossover, _ = signal
-                    stop_candles = closed[-3:]
-                    stop = min(bar.low for bar in stop_candles) if side == "buy" else max(
-                        bar.high for bar in stop_candles
-                    )
                 positions = delta_request("GET", "/v2/positions/margined")
             except (OSError, ValueError, KeyError):
                 self.send_json(502, {"message": "Unable to read Delta strategy data."})
@@ -210,8 +203,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "rsi": rsi(closed), "ema9": ema_values(closed, 9)[-1],
                 "ema21": ema_values(closed, 21)[-1],
                 "mark_candle_available": True,
-                "entry_setup": {"side": signal[0], "signal_time": signal[1].time,
-                                "stop_loss": stop} if stop is not None else None,
+                "entry_setup": {"side": signal[0], "signal_time": signal[1].time} if signal else None,
                 "positions_readable": positions.get("success") is True,
             })
             return
@@ -257,10 +249,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 size = int(position["size"])
                 symbol = position.get("product_symbol") or str(position["product_id"])
                 live_rsi = None
-                if symbol == "ETHUSD":
+                if symbol in FUTURES:
                     try:
                         now = int(time.time())
-                        timeframe = STRATEGY.status()["timeframe"]
+                        timeframe = STRATEGY.position_timeframe(symbol)
                         seconds = RESOLUTIONS[timeframe][0]
                         candles = fetch_candles(public_delta, "MARK:" + symbol, timeframe, now)
                         current = now // seconds * seconds

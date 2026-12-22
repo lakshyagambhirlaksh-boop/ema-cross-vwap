@@ -258,6 +258,8 @@ with main, st.container(border=True, key="cloud-controls"):
             st.rerun()
     if strategy_state:
         st.caption(f"{'Running live' if running else 'Entries stopped'} · {strategy_state['positions']} tracked position(s)")
+        if running:
+            st.caption("Active contracts · " + ", ".join(strategy_state["contracts"]))
         for symbol, error in strategy_state["errors"].items():
             st.error(f"{symbol}: {error}")
     elif configured_live:
@@ -271,7 +273,7 @@ with main, st.container(border=True, key="cloud-controls"):
     for symbol in symbols:
         st.session_state.setdefault(f"contract_{symbol}", st.session_state.select_all_contracts)
     st.checkbox("Select all", key="select_all_contracts", on_change=select_all_contracts, args=(symbols,))
-    contract_columns = st.columns(5)
+    contract_columns = st.columns(len(symbols))
     selected = []
     for index, symbol in enumerate(symbols):
         with contract_columns[index % len(contract_columns)]:
@@ -323,12 +325,12 @@ with main, st.container(border=True, key="cloud-controls"):
             if size:
                 symbol = position.get("product_symbol") or position.get("product_id")
                 running_rsi = None
-                if symbol == "ETHUSD":
+                if symbol in FUTURES:
                     try:
                         now = int(time.time())
-                        live_timeframe = strategy_state["timeframe"] if strategy_state else timeframe
+                        live_timeframe = engine.position_timeframe(symbol) if strategy_state else timeframe
                         seconds = RESOLUTIONS[live_timeframe][0]
-                        candles = fetch_candles(public_delta, "MARK:ETHUSD", live_timeframe, now)
+                        candles = fetch_candles(public_delta, "MARK:" + symbol, live_timeframe, now)
                         current = now // seconds * seconds
                         closed = [candle for candle in candles if candle.time < current]
                         running_rsi = rsi_with_running_mark(

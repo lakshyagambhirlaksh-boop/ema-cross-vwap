@@ -42,6 +42,7 @@ def tradeable_product(public, symbol):
 
 ORDER_REASONS = {
     "eth-ema921-entry-": "ETH EMA 9/21 crossover entry",
+    "sol-ema921-entry-": "SOL EMA 9/21 crossover entry",
     "ema921-entry-": "EMA 9/21 crossover with Bollinger confirmation",
     "ema20-entry-": "EMA 20 pullback entry",
     "cal-open-": "Calendar spread entry",
@@ -172,7 +173,7 @@ def strategy_activity(orders):
     entries = [
         order for order in orders
         if (order.get("client_order_id") or "").startswith(
-            ("ema-entry-", "bb-entry-", "eth-ema921-entry-")) and filled_lots(order)
+            ("ema-entry-", "bb-entry-", "eth-ema921-entry-", "sol-ema921-entry-")) and filled_lots(order)
     ]
     brackets = [
         order for order in orders
@@ -195,7 +196,7 @@ def strategy_activity(orders):
         if filled_lots(order) and (tagged or order.get("id") in verified_brackets):
             opening = (order.get("client_order_id") or "").startswith(
                 ("ema-entry-", "bb-entry-", "dn-open-", "cal-open-", "ema20-entry-", "ema921-entry-",
-                 "eth-ema921-entry-"))
+                 "eth-ema921-entry-", "sol-ema921-entry-"))
             pnl = "0" if opening else (order.get("meta_data") or {}).get("pnl")
             asset = ((order.get("product") or {}).get("settling_asset") or {}).get("symbol")
             rows.append({**activity_row(order), "strategy_verified": True,
