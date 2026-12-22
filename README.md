@@ -15,12 +15,13 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 
 ## Trading rules
 
-- EMA 9 crossing above EMA 21 on a completed candle signals a long. Crossing below signals a short.
+- For ETHUSD, EMA 9 crossing above EMA 21 on a completed candle signals a long, and crossing below signals a short. ETH uses no Bollinger entry condition. Other contracts require the EMA crossover and Bollinger middle-line cross within the seven-candle setup window.
 - EMA 9/21 crossover and a Bollinger middle-line cross must both occur within the seven-candle setup window. Entry is attempted when both conditions qualify. A newer opposite crossover replaces the setup.
 - The stop-loss is the lowest low of the latest three completed candles for longs and the highest high of those candles for shorts when entry is triggered. Targets use the actual fill and stop distance at 1.8R for longs and 2.5R for shorts, rounded to the contract tick.
 - Ten seconds after a confirmed position fill, the bot places a reduce-only conditional stop-loss limit order on Delta and a separate reduce-only resting limit close order at the target price. The stop triggers on Mark Price. The bot cancels the remaining protective order after Delta confirms the position has closed.
-- Running-candle RSI (14) triggers an exit at 78 or above for longs and below 21 for shorts. A confirmed reverse EMA crossover also triggers an exit.
+- Running-candle RSI (14) exits ETH longs at 73 or above and ETH shorts below 23. Other contracts exit at 78 or above for longs and below 21 for shorts. A confirmed reverse EMA crossover also triggers an exit.
 - Signals, RSI and stop/target monitoring use Delta Mark Price. Order placement uses the best bid and ask.
+- ETH keeps the existing three-candle stop, risk/reward target, and opposite-crossover exit rules; only its entry filter and RSI exit thresholds differ.
 - Entries start with a post-only maker limit, checked and repriced at two-second intervals up to five times. After 12 seconds a market fallback can be attempted after confirmed cancellation with no fills, while the entry remains valid. A partial fill cancels the remainder and manages the filled lots.
 - Software-managed exits use reduce-only post-only limits with repricing for up to 20 seconds. The last limit stays resting after that window, and the position stays open until the exit fills. Keep the engine online.
 

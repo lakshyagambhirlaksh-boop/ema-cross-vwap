@@ -43,6 +43,14 @@ def ema_crossovers(candles):
                      for previous, current in zip(differences, differences[1:])]
 
 
+def ema_only_entry(closed, seconds):
+    """Return an entry when EMA 9 crosses EMA 21 on the latest closed candle."""
+    if len(closed) < 22 or closed[-1].time - closed[-2].time != seconds:
+        return None
+    side = ema_crossovers(closed)[-1]
+    return (side, closed[-1], closed[-2]) if side else None
+
+
 def ema_bb_entry(closed, seconds):
     """Return a crossover only on the first eligible closed candle."""
     if len(closed) < 34 or any(b.time - a.time != seconds for a, b in zip(closed[-7:], closed[-6:])):

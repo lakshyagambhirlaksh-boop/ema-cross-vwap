@@ -10,7 +10,9 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from delta_client import tradeable_product
-from delta_strategy import Candle, RESOLUTIONS, ema_bb_entry, ema_crossovers, fetch_candles, rsi, rsi_exit
+from delta_strategy import (
+    Candle, RESOLUTIONS, ema_bb_entry, ema_crossovers, ema_only_entry, fetch_candles, rsi, rsi_exit,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -224,6 +226,8 @@ class LiveStrategy:
 
     @staticmethod
     def entry_prefix(trade):
+        if trade.get("strategy") == "ema921_eth":
+            return "eth-ema921-entry-"
         if trade.get("strategy") == "ema921":
             return "ema921-entry-"
         if trade.get("strategy") == "ema20":
@@ -256,7 +260,7 @@ class LiveStrategy:
             return
         if fallback:
             price = self.maker_quote(symbol, trade["side"])
-            mark_safe = trade.get("strategy") != "ema921" or self.maker_price_is_safe(trade, self.mark_price(symbol))
+            mark_safe = trade.get("strategy") not in ("ema921", "ema921_eth") or self.maker_price_is_safe(trade, self.mark_price(symbol))
             if mark_safe and self.maker_price_is_safe(trade, price) and not int(self.position(trade["id"])["size"]):
                 final["client_id"] = strategy_order_id(self.entry_prefix(trade))
                 with self.lock:
@@ -286,7 +290,7 @@ class LiveStrategy:
 
     def manage_maker(self, symbol, trade):
         maker = trade["maker"]
-        ema_entry = trade.get("strategy") in ("ema20", "ema921")
+        ema_entry = trade.get("strategy") in ("ema20", "ema921", "ema921_eth")
         max_checks = EMA_MAKER_CHECKS if ema_entry else MAKER_MAX_EDITS
         now = time.time()
         with self.lock:
@@ -350,7 +354,7 @@ class LiveStrategy:
             allowed = self.maker_running(trade)
         if not allowed or now >= maker["deadline"]:
             return
-        mark_safe = trade.get("strategy") != "ema921" or self.maker_price_is_safe(trade, self.mark_price(symbol))
+        mark_safe = trade.get("strategy") not in ("ema921", "ema921_eth") or self.maker_price_is_safe(trade, self.mark_price(symbol))
         if not mark_safe or not self.maker_price_is_safe(trade, price):
             if rejected:
                 self.finish_maker(symbol, trade, 0, False)
@@ -383,7 +387,7 @@ class LiveStrategy:
         tick = Decimal(trade["tick"])
         direction = 1 if size > 0 else -1
         risk = direction * (entry - stop)
-        ratio = Decimal("1.8" if size > 0 else "2.5") if trade.get("strategy") == "ema921" else Decimal("1.5")
+        ratio = Decimal("1.8" if size > 0 else "2.5") if trade.get("strategy") in ("ema921", "ema921_eth") else Decimal("1.5")
         target = ((entry + direction * ratio * risk) / tick).quantize(
             Decimal("1"), rounding=ROUND_HALF_UP) * tick
         if trade.get("entry_target"):
@@ -551,7 +555,7 @@ class LiveStrategy:
         if trade.get("protection_due") is not None:
             self.ensure_protection_orders(symbol, trade)
             return
-        mark_strategy = trade.get("strategy") == "ema921"
+        mark_strategy = trade.get("strategy") in ("ema921", "ema921_eth")
         if trade.get("software_target") and not trade.get("stop_client_id"):
             last = self.mark_price(symbol) if mark_strategy else Decimal(str(self.public("/v2/tickers/" + symbol)["close"]))
             stop, target = Decimal(trade["stop"]), Decimal(trade["software_target"])
@@ -592,7 +596,9 @@ class LiveStrategy:
         mark = float(self.mark_price(symbol))
         running = Candle(current, mark, mark, mark, mark, 0)
         momentum = rsi([*closed, running])
-        if momentum is not None and (momentum >= 78 if size > 0 else momentum < 21):
+        long_threshold = 73 if trade.get("strategy") == "ema921_eth" else 78
+        short_threshold = 23 if trade.get("strategy") == "ema921_eth" else 21
+        if momentum is not None and (momentum >= long_threshold if size > 0 else momentum < short_threshold):
             self.start_limit_exit(symbol, trade, size, "ema-rsi-")
 
     def scan(self, symbol, settings, now):
@@ -608,7 +614,8 @@ class LiveStrategy:
             closed = [bar for bar in recent if bar.time < current]
             if not closed or closed[-1].time != expected:
                 return
-            signal = ema_bb_entry(closed, seconds)
+            eth_ema_only = symbol == "ETHUSD"
+            signal = ema_only_entry(closed, seconds) if eth_ema_only else ema_bb_entry(closed, seconds)
             setup = None
             if signal and signal[1].time + seconds > started:
                 side, crossover, _ = signal
@@ -639,9 +646,10 @@ class LiveStrategy:
             submitted_at = time.time()
             if not self.enabled or self.started_at != started or submitted_at >= expires:
                 return
-            trade = {**self.settings[symbol], "strategy": "ema921", "side": side,
+            trade = {**self.settings[symbol], "strategy": "ema921_eth" if eth_ema_only else "ema921", "side": side,
                      "stop": str(stop),
-                     "signal_time": signal.time, "client_id": strategy_order_id("ema921-entry-"),
+                     "signal_time": signal.time, "client_id": strategy_order_id(
+                         "eth-ema921-entry-" if eth_ema_only else "ema921-entry-"),
                      "maker": {"deadline": submitted_at + EMA_MAKER_SECONDS,
                                "next_check": submitted_at + MAKER_INTERVAL, "checks": 0,
                                "run_started": started, "expires": expires}}

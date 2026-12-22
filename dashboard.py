@@ -16,7 +16,7 @@ from urllib.error import URLError
 from uuid import uuid4
 
 from delta_strategy import (
-    RESOLUTIONS, ema_bb_entry, ema_values, fetch_candles, rsi,
+    RESOLUTIONS, ema_bb_entry, ema_only_entry, ema_values, fetch_candles, rsi,
 )
 from delta_client import (
     CONTRACTS, DELTA_OPENER, delta_request,
@@ -193,7 +193,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not closed:
                     raise ValueError("No closed candles.")
                 candle = closed[-1]
-                signal = ema_bb_entry(closed, seconds)
+                signal = (ema_only_entry(closed, seconds) if symbol == "ETHUSD"
+                          else ema_bb_entry(closed, seconds))
                 stop = None
                 if signal:
                     side, crossover, _ = signal
