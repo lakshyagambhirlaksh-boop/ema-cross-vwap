@@ -17,7 +17,7 @@ The engine starts with new entries disabled on a fresh install. Select contracts
 
 - **Start strategy** checks the latest completed EMA 9/21 crossover for each selected contract with no open position. If the EMAs still agree, the bot can enter immediately. EMA 9 crossing above EMA 21 signals a long. Crossing below signals a short.
 - An opposite crossover on a completed candle triggers a close for that contract. With entries enabled, the bot rechecks the direction after Delta confirms the position is flat, then attempts the reverse entry.
-- Live Mark Price RSI (14) triggers a long exit at 74 or higher and a short exit below 22. After an RSI exit, the bot waits for a new crossover. Neither contract uses a stop-loss or target order.
+- Live Mark Price RSI (14) triggers a long exit at 71 or higher and a short exit below 27. After an RSI exit, the bot waits for a new crossover. Neither contract uses a stop-loss or target order.
 - ETHUSD and SOLUSD entries, including reversals, start as post-only limits at the best bid for buys or best ask for sells.
 - **Rejected entry.** After an explicit rejection the bot checks that the position is flat and retries the same order type at two-second intervals. Each type has a limit of 50 attempts including its first submission. If all 50 limit attempts fail, the bot abandons that entry. An uncertain response triggers a lookup using the existing order ID before any further submission.
 - **Accepted limit.** Acceptance starts a separate timer. The bot checks and reprices the order as needed at 2, 4, 6, 8 and 10 seconds. Price edits keep the same deadline. A rejected edit does not trigger a duplicate order.
