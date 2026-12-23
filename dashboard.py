@@ -19,7 +19,7 @@ from delta_strategy import (
     RESOLUTIONS, ema_only_entry, ema_values, fetch_candles, rsi, rsi_with_running_mark,
 )
 from delta_client import (
-    DELTA_OPENER, delta_request,
+    CONTRACTS, DELTA_OPENER, delta_request,
     public_delta, strategy_activity, tradeable_product, valid_contract_symbol,
 )
 from live_strategy import EMA_TIMEFRAME, FUTURES, LiveStrategy
@@ -206,6 +206,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "entry_setup": {"side": signal[0], "signal_time": signal[1].time} if signal else None,
                 "positions_readable": positions.get("success") is True,
             })
+            return
+        if path == "/api/market-data":
+            try:
+                data = public_delta("/v2/tickers?contract_types=perpetual_futures,futures")
+                if not isinstance(data, list):
+                    raise ValueError("Invalid ticker response")
+                tickers = {
+                    ticker["symbol"]: {"last": ticker.get("close"), "mark": ticker.get("mark_price")}
+                    for ticker in data if ticker.get("symbol") in CONTRACTS or ticker.get("contract_type") == "futures"
+                }
+                if not tickers:
+                    raise ValueError("No supported tickers")
+            except (OSError, ValueError):
+                self.send_json(502, {"message": "Delta market data unavailable."})
+            else:
+                self.send_json(200, {"tickers": tickers})
             return
         if path == "/api/delta-status":
             try:

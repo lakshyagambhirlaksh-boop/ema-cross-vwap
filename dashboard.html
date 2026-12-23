@@ -231,6 +231,11 @@
 
     function refreshDashboard() {
       refreshStrategyStatus();
+      refreshPublicIp();
+      refreshDeltaStatus();
+      refreshMarketData();
+      refreshPositions();
+      refreshActivity();
     }
 
     const start = document.querySelector("#start");
@@ -262,6 +267,21 @@
     const allContracts = document.querySelector("#all-contracts");
     const contractsGrid = form.querySelector(".contracts");
     const contractInputs = [...form.querySelectorAll('input[name="contract"]')];
+    let latestMarketData = null;
+    let marketPending = false;
+    async function refreshMarketData() {
+      if (marketPending) return;
+      marketPending = true;
+      try {
+        const response = await fetch("/api/market-data", { cache: "no-store" });
+        if (!response.ok) throw new Error();
+        latestMarketData = await response.json();
+      } catch {
+        latestMarketData = null;
+      } finally {
+        marketPending = false;
+      }
+    }
     allContracts.addEventListener("change", () => {
       for (const input of contractInputs) input.checked = allContracts.checked;
     });
@@ -589,18 +609,10 @@
         balancePending = false;
       }
     }
+    refreshBalance();
+    setInterval(refreshBalance, 1000);
     refreshDashboard();
     setInterval(refreshDashboard, 1000);
-    refreshPublicIp();
-    setInterval(refreshPublicIp, 600000);
-    refreshDeltaStatus();
-    setInterval(refreshDeltaStatus, 30000);
-    refreshPositions();
-    setInterval(refreshPositions, 5000);
-    refreshActivity();
-    setInterval(refreshActivity, 30000);
-    refreshBalance();
-    setInterval(refreshBalance, 30000);
   </script>
 </body>
 </html>
