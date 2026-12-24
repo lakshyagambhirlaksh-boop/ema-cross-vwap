@@ -52,18 +52,18 @@ def ema_only_entry(closed, seconds):
 
 
 def ema_latest_crossover_entry(closed, seconds):
-    """Use the most recent completed EMA crossover as the initial start signal."""
+    """Find the latest confirmed crossover still aligned on the last closed candle."""
     if len(closed) < 22 or closed[-1].time - closed[-2].time != seconds:
         return None
-    crosses = ema_crossovers(closed)
-    index = next((i for i in range(len(crosses) - 1, 0, -1) if crosses[i]), None)
-    if index is None:
-        return None
-    side = crosses[index]
-    fast, slow = ema_values(closed, 9)[-1], ema_values(closed, 21)[-1]
-    if (side == "buy" and fast <= slow) or (side == "sell" and fast >= slow):
-        return None
-    return side, closed[index], closed[index - 1]
+    fast, slow = ema_values(closed, 9), ema_values(closed, 21)
+    for i in range(len(closed) - 1, 0, -1):
+        if closed[i].time - closed[i-1].time != seconds:
+            break
+        if fast[-1] > slow[-1] and fast[i-1] <= slow[i-1] and fast[i] > slow[i]:
+            return "buy", closed[i], closed[i-1]
+        if fast[-1] < slow[-1] and fast[i-1] >= slow[i-1] and fast[i] < slow[i]:
+            return "sell", closed[i], closed[i-1]
+    return None
 
 
 def ema_bb_entry(closed, seconds):

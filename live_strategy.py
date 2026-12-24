@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from delta_client import tradeable_product
 from delta_strategy import (
-    RESOLUTIONS, ema_latest_crossover_entry, ema_only_entry, fetch_candles,
+    RESOLUTIONS, ema_latest_crossover_entry, fetch_candles,
     rsi_exit, rsi_with_running_mark,
 )
 
@@ -171,12 +171,15 @@ class LiveStrategy:
         write_state(self.journal, updated)
         self.trades = updated
 
-    def call(self, method, path, body=None):
+    def checked_response(self, method, path, body=None):
         response = self.private(method, path, body)
         if response.get("success") is not True:
             code = (response.get("error") or {}).get("code", "unknown_error")
             raise DeltaOrderError(method, path, code)
-        return response.get("result")
+        return response
+
+    def call(self, method, path, body=None):
+        return self.checked_response(method, path, body).get("result")
 
     def position(self, product_id):
         return self.call("GET", "/v2/positions?" + urlencode({"product_id": product_id}))
@@ -275,18 +278,36 @@ class LiveStrategy:
 
     def find_order(self, product_id, client_id):
         try:
-            return self.call("GET", "/v2/orders/client_order_id/" + client_id)
+            order = self.call("GET", "/v2/orders/client_order_id/" + client_id)
+            if not isinstance(order, dict) or not order.get("state"):
+                raise ValueError("Delta returned an incomplete order lookup.")
+            return order
         except DeltaOrderError as error:
             if error.code != "order_not_found":
                 raise
-        query = urlencode({"product_ids": product_id, "states": "open,pending"})
-        active = self.call("GET", "/v2/orders?" + query)
-        return next((item for item in active if item.get("client_order_id") == client_id), None)
+        return self.search_orders("/v2/orders", client_id, product_ids=product_id, states="open,pending")
+
+    def search_orders(self, path, client_id, **query):
+        cursors = set()
+        while True:
+            page = self.checked_response("GET", path + "?" + urlencode(query))
+            if not isinstance(page.get("result"), list):
+                raise ValueError("Delta order list unavailable.")
+            for order in page["result"]:
+                if order.get("client_order_id") == client_id:
+                    return order
+            cursor = page["meta"]["after"]
+            if not cursor:
+                return None
+            if cursor in cursors:
+                raise ValueError("Incomplete Delta order list.")
+            cursors.add(cursor)
+            query["after"] = cursor
 
     def maker_running(self, trade):
         maker = trade["maker"]
-        return (self.enabled and self.started_at == maker["run_started"]
-                and time.time() < maker.get("expires", float("inf")))
+        return (self.enabled and self.started_at == maker["run_started"] and
+                (trade.get("strategy") in EMA_STRATEGIES.values() or time.time() < maker["expires"]))
 
     @staticmethod
     def entry_prefix(trade):
@@ -322,14 +343,26 @@ class LiveStrategy:
         final = {key: value for key, value in trade.items() if key != "maker"} if filled else None
         with self.lock:
             self.save_trade(symbol, final)
+            if not filled and self.enabled and symbol in self.settings and "signal_time" in trade:
+                checked, _ = self.scans.get(symbol, (0, None))
+                self.scans[symbol] = max(checked or 0, trade["signal_time"]), None
         if filled:
             self.manage(symbol, final, int(time.time()))
 
     def send_next_entry(self, symbol, trade, *, market):
         # Only a confirmed rejection or a confirmed empty cancellation gets here.
         with self.lock:
-            if not self.maker_running(trade):
-                self.save_trade(symbol, None)
+            active = self.maker_running(trade)
+        if not active:
+            self.finish_entry(symbol, trade, False)
+            return
+        now = int(time.time())
+        seconds = RESOLUTIONS[trade["timeframe"]][0]
+        if (trade.get("strategy") in EMA_STRATEGIES.values() and
+                now // seconds != int(trade["maker"]["submitted_at"]) // seconds):
+            latest = self.latest_signal(symbol, trade["timeframe"], now)
+            if not latest or latest[0] != trade["side"] or latest[1].time != trade["signal_time"]:
+                self.finish_entry(symbol, trade, False)
                 return
         price = self.maker_quote(symbol, trade["side"])
         if not self.maker_price_is_safe(trade, price) or (
@@ -340,6 +373,8 @@ class LiveStrategy:
         if int(self.position(trade["id"])["size"]):
             self.finish_entry(symbol, trade, False)
             raise ValueError("Position already open. Skipped the replacement entry.")
+        if int(time.time()) // seconds != now // seconds:
+            raise ValueError("Refreshing EMA direction before retrying the entry.")
         self.submit_entry(symbol, trade, price, market=market)
 
     def resolve_entry_order(self, symbol, trade, order):
@@ -398,7 +433,8 @@ class LiveStrategy:
 
         order = self.find_order(trade["id"], trade["client_id"])
         if not order:
-            raise ValueError("Waiting for Delta to confirm the previous entry order.")
+            self.reconcile_missing_entry(symbol, trade)
+            return
         if order["state"] in ("closed", "cancelled", "rejected"):
             self.resolve_entry_order(symbol, trade, order)
             return
@@ -429,6 +465,24 @@ class LiveStrategy:
         if price != Decimal(str(order["limit_price"])):
             self.call("PUT", "/v2/orders", {"id": order["id"], "product_id": trade["id"],
                                            "limit_price": format(price, "f"), "post_only": True})
+
+    def reconcile_missing_entry(self, symbol, trade):
+        # Direct lookup returned order_not_found and all live order pages were searched.
+        maker = trade["maker"]
+        submitted = maker["submitted_at"]
+        history = self.search_orders("/v2/orders/history", trade["client_id"], product_ids=trade["id"],
+                                     start_time=int((submitted - 60) * 1e6), page_size=100)
+        if history:
+            self.resolve_entry_order(symbol, trade, history)
+            return
+        if time.time() < submitted + 60 or int(self.position(trade["id"])["size"]):
+            raise ValueError("Waiting for Delta to confirm the previous entry order.")
+        if "missing_since" not in maker:
+            self.save_maker(symbol, trade, missing_since=time.time())
+            return
+        if time.time() - maker["missing_since"] >= 5:
+            logger.warning("%s cleared missing entry after repeat order history and flat position checks", symbol)
+            self.finish_entry(symbol, trade, False)
 
     def protect(self, symbol, trade, size, position):
         entry = Decimal(str(position["entry_price"]))
@@ -682,6 +736,11 @@ class LiveStrategy:
                     return
             with self.lock:
                 self.save_trade(symbol, None)
+                if symbol in self.settings and trade.get("strategy") == EMA_STRATEGIES.get(symbol):
+                    seconds = RESOLUTIONS[self.settings[symbol]["timeframe"]][0]
+                    # After an RSI exit wait for a crossover newer than the exit decision.
+                    cutoff = exit_state.get("started", now) if exit_state.get("reason") == "ema-rsi-" else now
+                    self.scans[symbol] = max(trade["signal_time"], int(cutoff) // seconds * seconds - seconds), None
             return
         if (size > 0) != (trade["side"] == "buy") or abs(size) > trade["lots"]:
             raise ValueError("Position differs from the strategy entry. Check Delta.")
@@ -759,7 +818,7 @@ class LiveStrategy:
         candles_ready = bool(closed and closed[-1].time == current - seconds)
         if candles_ready and not reverse:
             opposite = "sell" if size > 0 else "buy"
-            crossover = ema_only_entry(closed, seconds)
+            crossover = ema_latest_crossover_entry(closed, seconds)
             if (crossover and crossover[0] == opposite
                     and crossover[1].time > trade["signal_time"]):
                 reverse = {"side": crossover[0], "signal_time": crossover[1].time}
@@ -780,6 +839,15 @@ class LiveStrategy:
         if momentum is not None and (momentum >= long_threshold if size > 0 else momentum < short_threshold):
             self.start_limit_exit(symbol, trade, size, "ema-rsi-")
 
+    def latest_signal(self, symbol, timeframe, now):
+        seconds = RESOLUTIONS[timeframe][0]
+        current = now // seconds * seconds
+        candles = fetch_candles(self.public, "MARK:" + symbol, timeframe, now)
+        closed = [bar for bar in candles if bar.time < current]
+        if not closed or closed[-1].time != current - seconds:
+            raise ValueError("Waiting for the latest closed mark candle.")
+        return ema_latest_crossover_entry(closed, seconds)
+
     def scan(self, symbol, settings, now):
         if symbol not in FUTURES:
             return
@@ -792,21 +860,14 @@ class LiveStrategy:
             checked, setup = self.scans.get(symbol, (None, None))
             start_crossover = symbol in self.start_crossover_pending
         if checked != expected:
-            cached_start_setup = bool(setup and setup[2] and now < started + seconds)
-            if not cached_start_setup:
-                recent = fetch_candles(self.public, "MARK:" + symbol, timeframe, now)
-                closed = [bar for bar in recent if bar.time < current]
-                if not closed or closed[-1].time != expected:
-                    return
-                signal = (ema_latest_crossover_entry(closed, seconds) if start_crossover else
-                          ema_only_entry(closed, seconds))
+            signal = self.latest_signal(symbol, timeframe, now)
+            # Catch up after missed polls, keeping only the latest still-valid signal.
+            cutoff = checked if checked is not None else started - seconds
+            if signal and (start_crossover or signal[1].time > cutoff or
+                           (setup and signal[1].time == setup[1].time)):
+                setup = signal
+            else:
                 setup = None
-                if signal and (start_crossover or signal[1].time + seconds > started):
-                    side, crossover, _ = signal
-                    setup = side, crossover, start_crossover
-                if start_crossover:
-                    logger.info("%s start scan: %s", symbol, "latest crossover " + setup[0] if setup else
-                                "no aligned prior crossover; waiting for a new one")
             with self.lock:
                 if not self.enabled or self.started_at != started:
                     return
@@ -815,33 +876,34 @@ class LiveStrategy:
                     self.start_crossover_pending.discard(symbol)
         if not setup:
             return
-        side, signal, bootstrap = setup
-        expires = started + seconds if bootstrap else current + seconds
-        if not self.open_ema_entry(symbol, settings, side, signal.time, started, expires):
-            self.discard_setup(symbol, started, expected)
+        side, signal, _ = setup
+        self.open_ema_entry(symbol, settings, side, signal.time, started, current + seconds)
 
     def open_ema_entry(self, symbol, settings, side, signal_time, started, expires, *, verify_direction=False):
         timeframe = settings["timeframe"]
         seconds = RESOLUTIONS[timeframe][0]
         if verify_direction:
             now = int(time.time())
-            candles = fetch_candles(self.public, "MARK:" + symbol, timeframe, now)
-            current = now // seconds * seconds
-            closed = [bar for bar in candles if bar.time < current]
-            if not closed or closed[-1].time != current - seconds:
-                raise ValueError("Waiting for the latest mark candle to confirm the reversal.")
-            latest = ema_latest_crossover_entry(closed, seconds)
-            if not latest or latest[0] != side or latest[1].time < signal_time:
-                return False
+            latest = self.latest_signal(symbol, timeframe, now)
+            if not latest or latest[1].time < signal_time:
+                raise ValueError("Waiting for a confirmed EMA direction after the close.")
+            side = latest[0]
             signal_time = latest[1].time
-        if time.time() >= expires or int(self.position(settings["id"])["size"]):
+            expires = now // seconds * seconds + seconds
+        if time.time() >= expires:
+            raise ValueError("Refreshing EMA direction after candle rollover.")
+        if int(self.position(settings["id"])["size"]):
+            if verify_direction:
+                raise ValueError("Waiting for Delta to confirm a flat position before reversing.")
+            self.discard_setup(symbol, started, int(expires) - 2 * seconds)
             return False
         price = self.maker_quote(symbol, side)
         with self.lock:
             submitted_at = time.time()
-            if (not self.enabled or self.started_at != started or submitted_at >= expires
-                    or symbol not in self.settings):
+            if not self.enabled or self.started_at != started or symbol not in self.settings:
                 return False
+            if submitted_at >= expires:
+                raise ValueError("Refreshing EMA direction after candle rollover.")
             trade = {**self.settings[symbol], "strategy": EMA_STRATEGIES[symbol], "side": side,
                      "signal_time": signal_time, "maker": {"run_started": started, "expires": expires}}
             self.start_crossover_pending.discard(symbol)
