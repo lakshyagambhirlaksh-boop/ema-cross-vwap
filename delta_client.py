@@ -6,12 +6,13 @@ import json
 import os
 import re
 import socket
+import ssl
 import time
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPSConnection
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 
@@ -87,7 +88,8 @@ class IPv4HTTPSHandler(HTTPSHandler):
 DELTA_OPENER = build_opener(ProxyHandler({}), IPv4HTTPSHandler())
 
 
-def delta_request(method, path, order=None, *, credentials=None, timeout=10, retry_signature=True):
+def delta_request(method, path, order=None, *, credentials=None, timeout=10, retry_signature=True,
+                  transport_retries=2):
     if credentials is None:
         names = ("DELTA_API_KEY", "DELTA_API_SECRET")
         credentials = tuple(os.environ.get(name) for name in names)
@@ -124,11 +126,25 @@ def delta_request(method, path, order=None, *, credentials=None, timeout=10, ret
             return delta_request(method, path, credentials=credentials, timeout=timeout,
                                  retry_signature=False)
         return response
+    except (URLError, TimeoutError, socket.timeout, ssl.SSLError):
+        if method != "GET" or transport_retries <= 0:
+            raise
+        time.sleep(0.5 * (3 - transport_retries))
+        return delta_request(method, path, credentials=credentials, timeout=timeout,
+                             retry_signature=retry_signature,
+                             transport_retries=transport_retries - 1)
 
 
-def public_delta(path):
-    with DELTA_OPENER.open(DELTA_URL + path, timeout=5) as response:
-        data = json.load(response)
+def public_delta(path, *, retries=2):
+    for attempt in range(retries + 1):
+        try:
+            with DELTA_OPENER.open(DELTA_URL + path, timeout=8) as response:
+                data = json.load(response)
+            break
+        except (URLError, TimeoutError, socket.timeout, ssl.SSLError):
+            if attempt >= retries:
+                raise
+            time.sleep(0.5 * (attempt + 1))
     if data.get("success") is not True:
         raise ValueError("Delta market data request failed.")
     return data["result"]

@@ -71,7 +71,7 @@ class LiveStrategy:
         self.started_at = time.time() if self.enabled else 0
         self.scans = {}
         self.mark_candles = {}
-        self.start_crossover_pending = set()
+        self.start_crossover_pending = set(self.settings).difference(self.trades)
 
     def launch(self):
         Thread(target=self.run, daemon=True, name="delta-strategy").start()
