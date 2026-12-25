@@ -70,6 +70,7 @@ class LiveStrategy:
         self.trades = json.loads(journal.read_text()) if journal.exists() else {}
         self.started_at = time.time() if self.enabled else 0
         self.scans = {}
+        self.mark_candles = {}
         self.start_crossover_pending = set()
 
     def launch(self):
@@ -102,6 +103,7 @@ class LiveStrategy:
             self.settings = products
             self.started_at = time.time()
             self.scans.clear()
+            self.mark_candles.clear()
             self.start_crossover_pending = set(products).difference(self.trades)
             self.enabled = True
         self.wake.set()
@@ -808,15 +810,12 @@ class LiveStrategy:
             self.start_limit_exit(symbol, trade, size, trade.get("close_reason", "ema-exit-"))
             return
         try:
-            candles = fetch_candles(self.public, "MARK:" + symbol, trade["timeframe"], now)
+            closed = self.closed_mark_candles(symbol, trade["timeframe"], now)
         except (OSError, ValueError, KeyError, TypeError):
             if pending:
                 self.manage_limit_exit(symbol, trade, size)
             raise
-        current = now // seconds * seconds
-        closed = [bar for bar in candles if bar.time < current]
-        candles_ready = bool(closed and closed[-1].time == current - seconds)
-        if candles_ready and not reverse:
+        if not reverse:
             opposite = "sell" if size > 0 else "buy"
             crossover = ema_latest_crossover_entry(closed, seconds)
             if (crossover and crossover[0] == opposite
@@ -831,8 +830,6 @@ class LiveStrategy:
         if reverse:
             self.start_limit_exit(symbol, trade, size, "ema-reverse-")
             return
-        if not candles_ready:
-            return
         mark = float(self.mark_price(symbol))
         momentum = rsi_with_running_mark(closed, now, seconds, mark)
         long_threshold, short_threshold = (69, 30) if trade.get("strategy") in EMA_STRATEGIES.values() else (78, 21)
@@ -842,11 +839,24 @@ class LiveStrategy:
     def latest_signal(self, symbol, timeframe, now):
         seconds = RESOLUTIONS[timeframe][0]
         current = now // seconds * seconds
+        closed = self.closed_mark_candles(symbol, timeframe, now)
+        return ema_latest_crossover_entry(closed, seconds)
+
+    def closed_mark_candles(self, symbol, timeframe, now):
+        seconds = RESOLUTIONS[timeframe][0]
+        current = now // seconds * seconds
+        key = symbol, timeframe
+        with self.lock:
+            cached = self.mark_candles.get(key)
+            if cached and cached[0] == current:
+                return cached[1]
         candles = fetch_candles(self.public, "MARK:" + symbol, timeframe, now)
         closed = [bar for bar in candles if bar.time < current]
         if not closed or closed[-1].time != current - seconds:
             raise ValueError("Waiting for the latest closed mark candle.")
-        return ema_latest_crossover_entry(closed, seconds)
+        with self.lock:
+            self.mark_candles[key] = current, closed
+        return closed
 
     def scan(self, symbol, settings, now):
         if symbol not in FUTURES:
