@@ -59,6 +59,7 @@ class LiveStrategy:
         self.public = public
         self.journal = journal
         self.run_config = journal.with_suffix(".ema921.run.json")
+        self.signal_journal = journal.with_suffix(".ema921.signals.json")
         self.lock = Lock()
         self.wake = Event()
         saved_settings = json.loads(self.run_config.read_text()) if self.run_config.exists() else {}
@@ -68,6 +69,26 @@ class LiveStrategy:
         self.errors = {}
         self.close_requests = {}
         self.trades = json.loads(journal.read_text()) if journal.exists() else {}
+        self.signal_state = json.loads(self.signal_journal.read_text()) if self.signal_journal.exists() else {}
+        self.signal_state = {
+            symbol: state for symbol, state in self.signal_state.items()
+            if symbol in FUTURES and isinstance(state, dict)
+        }
+        for symbol, trade in self.trades.items():
+            if symbol in FUTURES and trade.get("signal_time") is not None:
+                state = self.signal_state.setdefault(symbol, {})
+                if trade.get("maker") and not trade.get("filled"):
+                    # A restart during order reconciliation must not lose the
+                    # crossover if Delta ultimately confirms no fill.
+                    state.setdefault("pending", {
+                        "side": trade["side"], "signal_time": trade["signal_time"],
+                    })
+                else:
+                    state["last_signal_time"] = max(
+                        state.get("last_signal_time", 0), trade["signal_time"],
+                    )
+                    state["pending"] = None
+        write_state(self.signal_journal, self.signal_state)
         self.started_at = time.time() if self.enabled else 0
         self.scans = {}
         self.mark_candles = {}
@@ -80,6 +101,9 @@ class LiveStrategy:
         with self.lock:
             self.enabled = False
             self.start_crossover_pending.clear()
+            # Keep queued crossovers on Stop. Start rechecks them against the
+            # latest closed candles before submitting anything.
+            write_state(self.signal_journal, self.signal_state)
             write_state(self.run_config, {})
         self.wake.set()
 
@@ -173,6 +197,49 @@ class LiveStrategy:
         write_state(self.journal, updated)
         self.trades = updated
 
+    def queue_signal(self, symbol, signal):
+        side, candle, _ = signal
+        with self.lock:
+            state = self.signal_state.setdefault(symbol, {})
+            if candle.time <= state.get("last_signal_time", 0):
+                return
+            pending = state.get("pending")
+            if pending and pending["signal_time"] > candle.time:
+                return
+            if pending and pending["signal_time"] == candle.time and pending["side"] == side:
+                return
+            state["pending"] = {"side": side, "signal_time": candle.time}
+            write_state(self.signal_journal, self.signal_state)
+        logger.info("%s queued %s EMA crossover at candle %s", symbol, side, candle.time)
+
+    def mark_signal_attempt(self, symbol, signal_time, now):
+        with self.lock:
+            state = self.signal_state.get(symbol, {})
+            pending = state.get("pending")
+            if not pending or pending["signal_time"] != signal_time:
+                return False
+            if now - pending.get("last_attempt_at", 0) < 2:
+                return False
+            pending["last_attempt_at"] = now
+            write_state(self.signal_journal, self.signal_state)
+            return True
+
+    def consume_signal(self, symbol, trade):
+        if trade.get("strategy") not in EMA_STRATEGIES.values():
+            return
+        signal_time = trade.get("signal_time")
+        if signal_time is None:
+            return
+        with self.lock:
+            state = self.signal_state.setdefault(symbol, {})
+            state["last_signal_time"] = max(state.get("last_signal_time", 0), signal_time)
+            pending = state.get("pending")
+            if pending and pending["signal_time"] <= signal_time:
+                state["pending"] = None
+            write_state(self.signal_journal, self.signal_state)
+        logger.info("%s consumed %s EMA crossover at candle %s after a confirmed fill",
+                    symbol, trade["side"], signal_time)
+
     def checked_response(self, method, path, body=None):
         response = self.private(method, path, body)
         if response.get("success") is not True:
@@ -226,6 +293,8 @@ class LiveStrategy:
         if attempts >= MAX_ORDER_ATTEMPTS:
             with self.lock:
                 self.save_trade(symbol, None)
+            self.consume_signal(symbol, trade)
+            logger.error("%s crossover exhausted %d rejected entry attempts", symbol, attempts)
             raise ValueError(f"{kind} entry stopped after {attempts} rejected attempts ({reason}).")
         # A rejected request never reaches the market fallback on its own.
         self.save_maker(symbol, trade, rejected=True, deadline=None, checks=0,
@@ -349,6 +418,7 @@ class LiveStrategy:
                 checked, _ = self.scans.get(symbol, (0, None))
                 self.scans[symbol] = max(checked or 0, trade["signal_time"]), None
         if filled:
+            self.consume_signal(symbol, trade)
             self.manage(symbol, final, int(time.time()))
 
     def send_next_entry(self, symbol, trade, *, market):
@@ -567,6 +637,7 @@ class LiveStrategy:
         updated.update(strategy=EMA_STRATEGIES[symbol], filled=True)
         with self.lock:
             self.save_trade(symbol, updated)
+        self.consume_signal(symbol, updated)
         return updated
 
     def save_limit_exit(self, symbol, trade, **changes):
@@ -867,31 +938,41 @@ class LiveStrategy:
         expected = current - seconds
         with self.lock:
             started = self.started_at
-            checked, setup = self.scans.get(symbol, (None, None))
             start_crossover = symbol in self.start_crossover_pending
-        if checked != expected:
-            signal = self.latest_signal(symbol, timeframe, now)
-            # Catch up after missed polls, keeping only the latest still-valid signal.
-            cutoff = checked if checked is not None else started - seconds
-            if signal and (start_crossover or signal[1].time > cutoff or
-                           (setup and signal[1].time == setup[1].time)):
-                setup = signal
-            else:
-                setup = None
-            with self.lock:
-                if not self.enabled or self.started_at != started:
-                    return
-                self.scans[symbol] = expected, setup
-                if start_crossover:
-                    self.start_crossover_pending.discard(symbol)
-        if not setup:
+            state = self.signal_state.setdefault(symbol, {})
+            pending = dict(state["pending"]) if state.get("pending") else None
+            last_signal_time = state.get("last_signal_time", 0)
+
+        signal = self.latest_signal(symbol, timeframe, now)
+        if signal and signal[1].time > last_signal_time:
+            self.queue_signal(symbol, signal)
+        with self.lock:
+            if not self.enabled or self.started_at != started:
+                return
+            if start_crossover:
+                self.start_crossover_pending.discard(symbol)
+            state = self.signal_state.get(symbol, {})
+            pending = dict(state["pending"]) if state.get("pending") else None
+            self.scans[symbol] = expected, None
+
+        # Never submit an old side after a later crossover has reversed the
+        # EMA direction. A missing/uncertain candle read leaves the queued
+        # signal intact for the next poll.
+        if (not pending or not signal or signal[0] != pending["side"] or
+                signal[1].time != pending["signal_time"] or
+                not self.mark_signal_attempt(symbol, pending["signal_time"], time.time())):
             return
-        side, signal, _ = setup
-        self.open_ema_entry(symbol, settings, side, signal.time, started, current + seconds)
+        self.open_ema_entry(
+            symbol, settings, pending["side"], pending["signal_time"], started, current + seconds,
+        )
 
     def open_ema_entry(self, symbol, settings, side, signal_time, started, expires, *, verify_direction=False):
         timeframe = settings["timeframe"]
         seconds = RESOLUTIONS[timeframe][0]
+        if not verify_direction:
+            latest = self.latest_signal(symbol, timeframe, int(time.time()))
+            if not latest or latest[0] != side or latest[1].time != signal_time:
+                return False
         if verify_direction:
             now = int(time.time())
             latest = self.latest_signal(symbol, timeframe, now)
