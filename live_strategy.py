@@ -835,7 +835,7 @@ class LiveStrategy:
             return
         mark = float(self.mark_price(symbol))
         momentum = rsi_with_running_mark(closed, now, seconds, mark)
-        long_threshold, short_threshold = (71, 27) if trade.get("strategy") in EMA_STRATEGIES.values() else (78, 21)
+        long_threshold, short_threshold = (69, 30) if trade.get("strategy") in EMA_STRATEGIES.values() else (78, 21)
         if momentum is not None and (momentum >= long_threshold if size > 0 else momentum < short_threshold):
             self.start_limit_exit(symbol, trade, size, "ema-rsi-")
 
