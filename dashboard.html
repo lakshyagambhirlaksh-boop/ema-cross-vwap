@@ -489,8 +489,11 @@
         const rows = document.createDocumentFragment();
         for (const position of positions) {
           const row = document.createElement("tr");
+          const pnlValue = Number(position.pnl);
+          const pnl = position.pnl == null || !Number.isFinite(pnlValue)
+            ? "—" : pnlValue.toFixed(4);
           for (const value of [position.contract, position.side, position.entry, position.mark,
-            position.rsi == null ? "—" : Number(position.rsi).toFixed(2), position.pnl]) {
+            position.rsi == null ? "—" : Number(position.rsi).toFixed(2), pnl]) {
             row.insertCell().textContent = value ?? "—";
           }
           const close = document.createElement("button");
