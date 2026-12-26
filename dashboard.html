@@ -446,10 +446,11 @@
     const positionsStatus = document.querySelector("#positions-status");
     const closePositionStatus = document.querySelector("#close-position-status");
     const closeRequests = new Set();
+    let pendingCloseContract = null;
     async function requestPositionClose(position, button) {
       if (closeRequests.has(position.contract) ||
-          !window.confirm("Request a reduce-only limit close for " + position.contract +
-            " (" + position.side.toLowerCase() + ", " + position.lots + " lot(s))?")) return;
+          !window.confirm("Close " + position.contract + " (" + position.side.toLowerCase() +
+            ", " + position.lots + " lot(s))? The bot tries a reduce-only limit first, then tries a market close after 12 seconds if the position remains open.")) return;
       closeRequests.add(position.contract);
       button.disabled = true;
       closePositionStatus.textContent = "Sending close request for " + position.contract + "…";
@@ -463,8 +464,11 @@
           })
         });
         const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Close request was not accepted.");
+        pendingCloseContract = position.contract;
         closePositionStatus.textContent = position.contract + " · " + data.message;
       } catch {
+        pendingCloseContract = null;
         closePositionStatus.textContent = "Could not confirm the close request. Check the position before retrying.";
       } finally {
         closeRequests.delete(position.contract);
@@ -487,6 +491,10 @@
         if (!response.ok) throw new Error();
         const data = await response.json();
         const { positions } = data;
+        if (pendingCloseContract && !positions.some(position => position.contract === pendingCloseContract)) {
+          closePositionStatus.textContent = "";
+          pendingCloseContract = null;
+        }
         const rows = document.createDocumentFragment();
         for (const position of positions) {
           const row = document.createElement("tr");

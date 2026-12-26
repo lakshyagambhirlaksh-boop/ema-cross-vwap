@@ -141,7 +141,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json(400, {"message": "Invalid position. Refresh and try again."})
             return
         STRATEGY.request_close(symbol, product_id, size, entry)
-        self.send_json(202, {"message": "Close requested. The position stays open until the limit fills."})
+        self.send_json(202, {"message": "Close request accepted. The bot tries a reduce-only limit first, then tries a market close after 12 seconds if the position remains open."})
 
     def send_json(self, status, data, origin=None):
         body = json.dumps(data).encode()
