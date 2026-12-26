@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from delta_client import tradeable_product
 from delta_strategy import (
-    RESOLUTIONS, ema_latest_crossover_entry, fetch_candles,
+    RESOLUTIONS, ema_latest_crossover_entry, ema_separation_percent, fetch_candles,
     rsi_exit, rsi_with_running_mark,
 )
 
@@ -28,6 +28,7 @@ EMA_STRATEGIES = {"ETHUSD": "ema921_eth", "SOLUSD": "ema921_sol"}
 FUTURES = tuple(EMA_STRATEGIES)
 MARK_STRATEGIES = ("ema921", *EMA_STRATEGIES.values())
 EMA_TIMEFRAME = "15 min"
+EMA_MIN_SEPARATION_PERCENT = 0.1
 
 
 class DeltaOrderError(ValueError):
@@ -92,6 +93,7 @@ class LiveStrategy:
         self.started_at = time.time() if self.enabled else 0
         self.scans = {}
         self.mark_candles = {}
+        self.gap_wait_logged = {}
         self.start_crossover_pending = set(self.settings).difference(self.trades)
 
     def launch(self):
@@ -981,6 +983,19 @@ class LiveStrategy:
             side = latest[0]
             signal_time = latest[1].time
             expires = now // seconds * seconds + seconds
+        closed = self.closed_mark_candles(symbol, timeframe, int(time.time()))
+        separation = ema_separation_percent(closed)
+        aligned = (separation is not None and
+                   (separation >= EMA_MIN_SEPARATION_PERCENT if side == "buy"
+                    else separation <= -EMA_MIN_SEPARATION_PERCENT))
+        if not aligned:
+            if self.gap_wait_logged.get(symbol) != signal_time:
+                shown = "unavailable" if separation is None else f"{separation:.4f}%"
+                logger.info("%s waiting on %s crossover: signed EMA 9/21 gap %s; needs at least 0.1%% in direction",
+                            symbol, side, shown)
+                self.gap_wait_logged[symbol] = signal_time
+            return False
+        self.gap_wait_logged.pop(symbol, None)
         if time.time() >= expires:
             raise ValueError("Refreshing EMA direction after candle rollover.")
         if int(self.position(settings["id"])["size"]):
