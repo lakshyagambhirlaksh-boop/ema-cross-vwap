@@ -28,7 +28,7 @@ EMA_STRATEGIES = {"ETHUSD": "ema921_eth", "SOLUSD": "ema921_sol"}
 FUTURES = tuple(EMA_STRATEGIES)
 MARK_STRATEGIES = ("ema921", *EMA_STRATEGIES.values())
 EMA_TIMEFRAME = "15 min"
-EMA_MIN_SEPARATION_PERCENT = 0.05
+EMA_MIN_SEPARATION_PERCENT = 0.02
 
 
 class DeltaOrderError(ValueError):
@@ -991,7 +991,7 @@ class LiveStrategy:
         if not aligned:
             if self.gap_wait_logged.get(symbol) != signal_time:
                 shown = "unavailable" if separation is None else f"{separation:.4f}%"
-                logger.info("%s waiting on %s crossover: signed EMA 9/21 gap %s; needs at least 0.05%% in direction",
+                logger.info("%s waiting on %s crossover: signed EMA 9/21 gap %s; needs at least 0.02%% in direction",
                             symbol, side, shown)
                 self.gap_wait_logged[symbol] = signal_time
             return False
