@@ -7,11 +7,13 @@ import runpy
 import socket
 import sys
 import time
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from threading import Lock
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.error import URLError
 from uuid import uuid4
 
@@ -30,6 +32,8 @@ POSITIONS_PATH = "/api/positions"
 ACTIVITY_PATH = "/api/activity"
 POSITIONS_PORT = int(os.environ.get("POSITIONS_PORT", "8770"))
 DASHBOARD_PORT = int(os.environ.get("DASHBOARD_PORT", "8768"))
+ACTIVITY_CACHE = {"expires": 0, "payload": None}
+ACTIVITY_CACHE_LOCK = Lock()
 
 
 STATE_DIR = Path(os.environ.get("DELTA_STATE_DIR", str(DASHBOARD.parent)))
@@ -298,13 +302,49 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.FORBIDDEN)
             return
         try:
-            orders = STRATEGY.call("GET", "/v2/orders/history?page_size=50")
-            rows = strategy_activity(orders)
+            with ACTIVITY_CACHE_LOCK:
+                if ACTIVITY_CACHE["payload"] is not None and time.monotonic() < ACTIVITY_CACHE["expires"]:
+                    payload = ACTIVITY_CACHE["payload"]
+                else:
+                    orders = STRATEGY.call("GET", "/v2/orders/history?page_size=50")
+                    rows = strategy_activity(orders)
+                    row_order_ids = {row["order_id"] for row in rows}
+                    matching = [order for order in orders if str(order.get("id")) in row_order_ids]
+                    fills = []
+                    product_ids = sorted({int(order["product_id"]) for order in matching
+                                          if order.get("product_id") is not None})
+                    if matching and product_ids:
+                        created = [datetime.fromisoformat(order["created_at"].replace("Z", "+00:00"))
+                                   for order in matching if order.get("created_at")]
+                        start_time = max(0, int((min(created).timestamp() - 2) * 1_000_000)) if created else 0
+                        end_time = int(time.time() * 1_000_000)
+                        for offset in range(0, len(product_ids), 10):
+                            group = product_ids[offset:offset + 10]
+                            query = {"product_ids": ",".join(map(str, group)),
+                                     "start_time": start_time, "end_time": end_time, "page_size": 50}
+                            seen_cursors = set()
+                            while True:
+                                result = STRATEGY.checked_response(
+                                    "GET", "/v2/fills?" + urlencode(query),
+                                )
+                                page = result.get("result")
+                                if not isinstance(page, list):
+                                    raise ValueError("Delta fill history unavailable.")
+                                fills.extend(page)
+                                cursor = (result.get("meta") or {}).get("after")
+                                if not cursor or cursor in seen_cursors:
+                                    break
+                                seen_cursors.add(cursor)
+                                query["after"] = cursor
+                    rows = strategy_activity(orders, fills)
+                    payload = {"activities": rows, "includes_bracket_fills": True,
+                               "includes_realized_pnl": True, "includes_liquidity_role": True}
+                    ACTIVITY_CACHE["payload"] = payload
+                    ACTIVITY_CACHE["expires"] = time.monotonic() + 2
         except (OSError, ValueError, KeyError, TypeError):
             self.send_json(502, {"message": "Delta order history unavailable."}, origin)
             return
-        self.send_json(200, {"activities": rows, "includes_bracket_fills": True,
-                             "includes_realized_pnl": True}, origin)
+        self.send_json(200, payload, origin)
 
 
 class PositionsHandler(DashboardHandler):

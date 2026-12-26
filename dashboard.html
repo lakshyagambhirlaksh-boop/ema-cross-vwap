@@ -159,6 +159,7 @@
           <thead><tr>
             <th scope="col">Time</th><th scope="col">Contract</th><th scope="col">Side</th>
             <th scope="col">Status</th><th scope="col">Filled lots</th><th scope="col">Fill price</th>
+            <th scope="col">Maker / Taker</th>
             <th scope="col">Realized P&amp;L</th>
             <th scope="col">Reason</th>
           </tr></thead>
@@ -577,7 +578,7 @@
             const pnl = action === "open" ? "0" : activity.realized_pnl == null ? null :
               [activity.realized_pnl, activity.pnl_currency].filter(Boolean).join(" ");
             for (const value of [activityTime(activity.time), activity.contract, side, state,
-              activity.filled_lots, activity.price, pnl, activity.reason]) {
+              activity.filled_lots, activity.price, activity.liquidity, pnl, activity.reason]) {
               row.insertCell().textContent = value ?? "—";
             }
             rows.append(row);

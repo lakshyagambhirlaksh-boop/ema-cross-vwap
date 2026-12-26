@@ -159,7 +159,7 @@ def dated_futures():
     })
 
 
-def activity_row(order):
+def activity_row(order, fill_roles=None):
     client_id = order.get("client_order_id") or ""
     reason = next((label for prefix, label in ORDER_REASONS.items() if client_id.startswith(prefix)), None)
     if client_id.startswith("bb-entry-") and order.get("side") == "sell":
@@ -177,15 +177,33 @@ def activity_row(order):
     return {
         "time": order.get("updated_at") or order.get("created_at"),
         "contract": order.get("product_symbol") or order.get("product_id"),
+        "order_id": str(order.get("id")), "product_id": order.get("product_id"),
         "side": order.get("side"), "state": order.get("state"),
         "filled_lots": int(order["size"]) - int(order["unfilled_size"]),
         "price": order.get("average_fill_price"), "reason": reason,
+        "liquidity": fill_role_label((fill_roles or {}).get(str(order.get("id")), set())),
     }
 
 
-def strategy_activity(orders):
+def fill_role_label(roles):
+    roles = {role for role in roles if role in ("maker", "taker")}
+    if roles == {"maker"}:
+        return "Maker"
+    if roles == {"taker"}:
+        return "Taker"
+    if roles == {"maker", "taker"}:
+        return "Maker + Taker"
+    return "Unavailable"
+
+
+def strategy_activity(orders, fills=()):
     """Return fills attributable to tagged entries or their Delta brackets."""
     prefixes = tuple(ORDER_REASONS)
+    roles_by_order = {}
+    for fill in fills:
+        order_id, role = fill.get("order_id"), fill.get("role")
+        if order_id is not None and role in ("maker", "taker"):
+            roles_by_order.setdefault(str(order_id), set()).add(role)
     entries = [
         order for order in orders
         if (order.get("client_order_id") or "").startswith(
@@ -215,7 +233,7 @@ def strategy_activity(orders):
                  "eth-ema921-entry-", "sol-ema921-entry-"))
             pnl = "0" if opening else (order.get("meta_data") or {}).get("pnl")
             asset = ((order.get("product") or {}).get("settling_asset") or {}).get("symbol")
-            rows.append({**activity_row(order), "strategy_verified": True,
+            rows.append({**activity_row(order, roles_by_order), "strategy_verified": True,
                          "realized_pnl": pnl, "pnl_currency": asset})
     return rows
 
