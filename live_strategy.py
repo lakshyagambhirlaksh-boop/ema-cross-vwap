@@ -11,7 +11,8 @@ from uuid import uuid4
 
 from delta_client import tradeable_product
 from delta_strategy import (
-    RESOLUTIONS, ema_latest_crossover_entry, ema_separation_percent, fetch_candles,
+    RESOLUTIONS, ema_latest_crossover_entry, ema_separation_percent,
+    ema_trend_direction, fetch_candles,
     rsi_exit, rsi_with_running_mark,
 )
 
@@ -94,6 +95,7 @@ class LiveStrategy:
         self.scans = {}
         self.mark_candles = {}
         self.gap_wait_logged = {}
+        self.trend_wait_logged = {}
         self.start_crossover_pending = set(self.settings).difference(self.trades)
 
     def launch(self):
@@ -983,6 +985,20 @@ class LiveStrategy:
             side = latest[0]
             signal_time = latest[1].time
             expires = now // seconds * seconds + seconds
+        closed_5m = self.closed_mark_candles(symbol, "5 min", int(time.time()))
+        mark = float(self.mark_price(symbol))
+        current_5m = int(time.time()) // 300 * 300
+        running_5m = [*closed_5m, type(closed_5m[-1])(
+            current_5m, mark, mark, mark, mark, 0,
+        )]
+        confirmation = ema_trend_direction(running_5m)
+        if confirmation != side:
+            if self.trend_wait_logged.get(symbol) != signal_time:
+                logger.info("%s waiting on %s entry: active 5-minute EMA 9/21 direction is %s",
+                            symbol, side, confirmation or "neutral")
+                self.trend_wait_logged[symbol] = signal_time
+            return False
+        self.trend_wait_logged.pop(symbol, None)
         closed = self.closed_mark_candles(symbol, timeframe, int(time.time()))
         separation = ema_separation_percent(closed)
         aligned = (separation is not None and
