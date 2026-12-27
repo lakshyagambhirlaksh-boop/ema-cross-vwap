@@ -11,7 +11,8 @@ from uuid import uuid4
 
 from delta_client import tradeable_product
 from delta_strategy import (
-    RESOLUTIONS, ema_latest_crossover_entry, ema_separation_percent,
+    Candle, RESOLUTIONS, SUPERTREND_SECONDS, SUPERTREND_TIMEFRAME,
+    ema_latest_crossover_entry, ema_separation_percent,
     ema_trend_direction, fetch_candles,
     rsi_exit, rsi_with_running_mark,
 )
@@ -30,6 +31,11 @@ FUTURES = tuple(EMA_STRATEGIES)
 MARK_STRATEGIES = ("ema921", *EMA_STRATEGIES.values())
 EMA_TIMEFRAME = "15 min"
 EMA_MIN_SEPARATION_PERCENT = 0.01
+EMA_CONFIRMATION_TIMEFRAMES = {
+    "1 min": "5 min", "3 min": "5 min", "5 min": "15 min",
+    "10 min": "15 min", "15 min": "30 min", "30 min": "1 hr",
+    "1 hr": SUPERTREND_TIMEFRAME,
+}
 
 
 class DeltaOrderError(ValueError):
@@ -918,7 +924,8 @@ class LiveStrategy:
         return ema_latest_crossover_entry(closed, seconds)
 
     def closed_mark_candles(self, symbol, timeframe, now):
-        seconds = RESOLUTIONS[timeframe][0]
+        seconds = (SUPERTREND_SECONDS if timeframe == SUPERTREND_TIMEFRAME
+                   else RESOLUTIONS[timeframe][0])
         current = now // seconds * seconds
         key = symbol, timeframe
         with self.lock:
@@ -985,17 +992,22 @@ class LiveStrategy:
             side = latest[0]
             signal_time = latest[1].time
             expires = now // seconds * seconds + seconds
-        closed_5m = self.closed_mark_candles(symbol, "5 min", int(time.time()))
+        confirmation_timeframe = EMA_CONFIRMATION_TIMEFRAMES[timeframe]
+        confirmation_seconds = (SUPERTREND_SECONDS if confirmation_timeframe == SUPERTREND_TIMEFRAME
+                                else RESOLUTIONS[confirmation_timeframe][0])
+        confirmation_closed = self.closed_mark_candles(
+            symbol, confirmation_timeframe, int(time.time()),
+        )
         mark = float(self.mark_price(symbol))
-        current_5m = int(time.time()) // 300 * 300
-        running_5m = [*closed_5m, type(closed_5m[-1])(
-            current_5m, mark, mark, mark, mark, 0,
+        confirmation_bucket = int(time.time()) // confirmation_seconds * confirmation_seconds
+        running_confirmation = [*confirmation_closed, Candle(
+            confirmation_bucket, mark, mark, mark, mark, 0,
         )]
-        confirmation = ema_trend_direction(running_5m)
+        confirmation = ema_trend_direction(running_confirmation)
         if confirmation != side:
             if self.trend_wait_logged.get(symbol) != signal_time:
-                logger.info("%s waiting on %s entry: active 5-minute EMA 9/21 direction is %s",
-                            symbol, side, confirmation or "neutral")
+                logger.info("%s waiting on %s entry: active %s EMA 9/21 direction is %s",
+                            symbol, side, confirmation_timeframe, confirmation or "neutral")
                 self.trend_wait_logged[symbol] = signal_time
             return False
         self.trend_wait_logged.pop(symbol, None)
