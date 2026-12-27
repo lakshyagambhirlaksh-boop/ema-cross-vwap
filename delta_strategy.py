@@ -36,6 +36,17 @@ def ema_values(candles, length):
     return values
 
 
+def ema_separation_percent(candles):
+    """Return the signed 9/21 EMA gap as a percent of the 21 EMA."""
+    if len(candles) < 21:
+        return None
+    fast = ema_values(candles, 9)[-1]
+    slow = ema_values(candles, 21)[-1]
+    if slow == 0:
+        return None
+    return (fast - slow) / abs(slow) * 100
+
+
 def ema_crossovers(candles):
     differences = [fast - slow for fast, slow in zip(ema_values(candles, 9), ema_values(candles, 21))]
     return [None] + ["buy" if previous <= 0 < current else
