@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from delta_client import tradeable_product
 from delta_strategy import (
-    Candle, RESOLUTIONS, SUPERTREND_SECONDS, SUPERTREND_TIMEFRAME,
+    Candle, RESOLUTIONS,
     ema_latest_crossover_entry, ema_separation_percent,
     ema_trend_direction, fetch_candles,
     rsi_exit, rsi_with_running_mark,
@@ -31,11 +31,6 @@ FUTURES = tuple(EMA_STRATEGIES)
 MARK_STRATEGIES = ("ema921", *EMA_STRATEGIES.values())
 EMA_TIMEFRAME = "15 min"
 EMA_MIN_SEPARATION_PERCENT = 0.01
-EMA_CONFIRMATION_TIMEFRAMES = {
-    "1 min": "5 min", "3 min": "5 min", "5 min": "15 min",
-    "10 min": "15 min", "15 min": "30 min", "30 min": "1 hr",
-    "1 hr": SUPERTREND_TIMEFRAME,
-}
 
 
 class DeltaOrderError(ValueError):
@@ -924,8 +919,7 @@ class LiveStrategy:
         return ema_latest_crossover_entry(closed, seconds)
 
     def closed_mark_candles(self, symbol, timeframe, now):
-        seconds = (SUPERTREND_SECONDS if timeframe == SUPERTREND_TIMEFRAME
-                   else RESOLUTIONS[timeframe][0])
+        seconds = RESOLUTIONS[timeframe][0]
         current = now // seconds * seconds
         key = symbol, timeframe
         with self.lock:
@@ -992,9 +986,8 @@ class LiveStrategy:
             side = latest[0]
             signal_time = latest[1].time
             expires = now // seconds * seconds + seconds
-        confirmation_timeframe = EMA_CONFIRMATION_TIMEFRAMES[timeframe]
-        confirmation_seconds = (SUPERTREND_SECONDS if confirmation_timeframe == SUPERTREND_TIMEFRAME
-                                else RESOLUTIONS[confirmation_timeframe][0])
+        confirmation_timeframe = "5 min"
+        confirmation_seconds = RESOLUTIONS[confirmation_timeframe][0]
         confirmation_closed = self.closed_mark_candles(
             symbol, confirmation_timeframe, int(time.time()),
         )

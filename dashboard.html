@@ -107,7 +107,7 @@
       <button type="button" id="save-timeframe" disabled>Submit timeframe</button>
     </div>
     <p id="timeframe-status" role="status">Selected timeframe · 15 min</p>
-    <p id="confirmation-timeframe-status">EMA direction confirmation · 30 min</p>
+    <p id="confirmation-timeframe-status">EMA direction confirmation · 5 min</p>
     <section>
       <h2>Strategy controls</h2>
       <div class="controls">
@@ -246,10 +246,6 @@
     const saveTimeframe = document.querySelector("#save-timeframe");
     const timeframeStatus = document.querySelector("#timeframe-status");
     const confirmationTimeframeStatus = document.querySelector("#confirmation-timeframe-status");
-    const confirmationTimeframes = {
-      "1 min": "5 min", "3 min": "5 min", "5 min": "15 min",
-      "10 min": "15 min", "15 min": "30 min", "30 min": "1 hr", "1 hr": "2 hr"
-    };
     const timeframeKey = "delta-ema921-timeframe";
     const allowedTimeframes = new Set([...timeframe.options].map(option => option.value));
     try {
@@ -258,8 +254,7 @@
     } catch {}
     function showSelectedTimeframe() {
       timeframeStatus.textContent = "Selected timeframe · " + timeframe.value;
-      confirmationTimeframeStatus.textContent = "EMA direction confirmation · " +
-        confirmationTimeframes[timeframe.value];
+      confirmationTimeframeStatus.textContent = "EMA direction confirmation · 5 min";
     }
     function rememberTimeframe() {
       try { localStorage.setItem(timeframeKey, timeframe.value); } catch {}
@@ -311,8 +306,7 @@
         timeframe.value = state.timeframe;
         rememberTimeframe();
         timeframeStatus.textContent = "Live timeframe · " + state.timeframe;
-        confirmationTimeframeStatus.textContent = "EMA direction confirmation · " +
-          confirmationTimeframes[state.timeframe];
+        confirmationTimeframeStatus.textContent = "EMA direction confirmation · 5 min";
       } else {
         showSelectedTimeframe();
       }
